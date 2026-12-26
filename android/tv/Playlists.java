@@ -113,6 +113,13 @@ final class Playlists {
         if (hub.showing()) hub.reload();
     }
 
+    private static synchronized boolean append(Context c, PlaylistId id, List<Library.Entry> items) {
+        if (!store(c, id).contains(id.name)) return false;
+        Saved p = read(c, id);
+        for (Library.Entry e : items) p.add(e, 0);
+        return write(c, p);
+    }
+
     /** Add to playlist: a new one or an existing one. */
     static void choose(Hub hub, List<Library.Entry> items) {
         List<PlaylistId> names = names(hub.activity);
@@ -121,11 +128,14 @@ final class Playlists {
         for (int i = 0; i < names.size(); i++) rows[i+1] = names.get(i).label;
         Panel.show(hub.activity, "Add to playlist", rows, i -> {
             if (i == 0) { ask(hub, "New playlist", "", "Save", name -> create(hub, name, items, null)); return; }
-            hub.background(() -> {
-                Saved p = read(hub.activity, names.get(i - 1));
-                for (Library.Entry e : items) p.add(e, 0);
-                boolean ok = write(hub.activity, p);
-                return () -> hub.toast(ok ? "Added to " + p.id.name : "Could not save the playlist");
+            Screen origin = hub.top();
+            PlaylistId id = names.get(i - 1);
+            hub.playlistEdit(() -> {
+                boolean ok = append(hub.activity, id, items);
+                return () -> {
+                    hub.toast(ok ? "Added to " + id.name : "Could not save the playlist");
+                    if (ok && hub.showing() && hub.top() == origin) hub.reload();
+                };
             });
         });
     }
@@ -242,11 +252,12 @@ final class Playlists {
                     tools.add(new Tool("Shuffle", false, () -> { List<Library.Entry> q = new ArrayList<>(p.items); Collections.shuffle(q); hub.play(q, 0); }));
                     tools.add(new Tool("Sort", false, () -> Panel.show(hub.activity, "Sort playlist", new String[]{"Title A-Z", "Title Z-A", "Reverse order"}, i -> sort(p, i))));
                 }
-                tools.add(new Tool("Add files", false, () -> new Browser(hub).add(items -> hub.background(() -> {
-                    Saved now = read(hub.activity, name);
-                    for (Library.Entry e : items) now.add(e, 0);
-                    boolean ok = write(hub.activity, now);
-                    return () -> { hub.toast(ok ? Catalog.count(items.size(), "file added", "files added") : "Could not save the playlist"); };
+                tools.add(new Tool("Add files", false, () -> new Browser(hub).add(items -> hub.playlistEdit(() -> {
+                    boolean ok = append(hub.activity, name, items);
+                    return () -> {
+                        hub.toast(ok ? Catalog.count(items.size(), "file added", "files added") : "Could not save the playlist");
+                        if (ok && hub.showing() && hub.top() == this) hub.reload();
+                    };
                 }))));
                 tools.add(new Tool("Options", false, () -> options(name)));
                 status = "OK   Play     ·     Hold OK   Move or remove";
@@ -275,13 +286,15 @@ final class Playlists {
         Panel.show(hub.activity, p.items.get(at).title, new String[]{"Play from here", "Move earlier", "Move later", "Move to the start", "Move to the end", "Remove from playlist", "Properties and metadata"}, i -> {
             if (i == 0) { hub.play(p.items, at); return; }
             if (i == 6) { hub.open(new Info(hub).screen(p.items.get(at))); return; }
-            if (i == 5) { p.items.remove(at); p.durations.remove(at); }
+            int selected;
+            if (i == 5) { selected = QueueOps.removeSelected(p.items, at); p.durations.remove(at); }
             else {
                 int to = i == 1 ? at - 1 : i == 2 ? at + 1 : i == 3 ? 0 : p.items.size();
-                QueueOps.move(p.items, -1, at, to);
+                selected = QueueOps.move(p.items, at, at, to);
                 QueueOps.move(p.durations, -1, at, to);
             }
-            save(p);
+            if (write(hub.activity, p)) hub.reloadAt(selected);
+            else { hub.toast("Could not save the playlist"); hub.reload(); }
         });
     }
 

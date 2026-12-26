@@ -9,7 +9,7 @@ final class SubtitlePage implements SettingsPage {
     @Override public String title() { return "Appearance"; }
 
     @Override public void rows(Activity a, SettingsRows rows) {
-        if (EngineOptions.all().isEmpty()) { rows.note("Reading the player's options…"); return; }
+        if (!EngineOptions.ready(rows)) return;
         EngineRows.add(a, rows, "sub-text-use-embedded-style", "Style from the subtitle file",
             "Some files set their own font, colour and position. Turn this off to use the settings below for all text subtitles.");
         EngineRows.add(a, rows, "freetype-font", "Font", "Fonts that Android provides.");

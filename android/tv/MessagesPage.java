@@ -11,14 +11,20 @@ import java.util.*;
 final class MessagesPage implements SettingsPage {
     private static final String[] LEVELS = {"Errors", "Errors, warnings and information", "Everything, for debugging"};
     private static final String[] NAMES = {"Error", "Warning", "Info", "Debug"};
-    private static int filter = 3;
-    private static String find = "";
+    private static final java.util.concurrent.ExecutorService logs = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static volatile int filter = 3;
+    private static volatile String find = "";
 
     @Override public String category() { return GENERAL; }
     @Override public String title() { return "Messages"; }
 
     /** Before playback, and after a change. */
     static void apply(android.content.Context a) {
+        android.content.Context app = a.getApplicationContext();
+        logs.execute(() -> configure(app));
+    }
+
+    private static void configure(android.content.Context a) {
         AppSettings s = AppSettings.of(a);
         File folder = s.logFile() ? a.getExternalFilesDir("Logs") : null;
         String path = folder == null || !folder.isDirectory() && !folder.mkdirs() ? null
@@ -53,13 +59,15 @@ final class MessagesPage implements SettingsPage {
     }
 
     private static void messages(SettingsRows out) {
-        List<String[]> list = entries();
+        List<String[]> list = out.searching ? Collections.emptyList() : entries();
         SimpleDateFormat time = new SimpleDateFormat("HH:mm:ss", Locale.ROOT);
-        out.action("Refresh", "", () -> list.size() + " messages", null).open = SettingsScreen::refresh;
+        out.action("Refresh", "", out.searching ? null : () -> list.size() + " messages", null).open = SettingsScreen::refresh;
         out.choice("Show", "", new String[]{"Errors", "Errors and warnings", "Without debug messages", "Everything"}, () -> filter, v -> filter = v, 3).reset = null;
         out.text("Find", "Part of a message or module name.", () -> find, v -> { find = v.trim(); return null; }, "", false).reset = null;
-        out.action("Save a copy", "In VLCCraft's Logs folder.", null, null).open = screen -> screen.toast(save(screen.activity, list));
+        out.action("Save a copy", "In VLCCraft's Logs folder.", null, null).open = screen ->
+            screen.file(() -> save(screen.activity, out.searching ? entries() : list), screen::toast);
         out.action("Clear", "", null, null).open = screen -> { Engine.clearLog(); screen.refresh(); };
+        if (out.searching) return;
         out.heading("Newest first");
         if (list.isEmpty()) out.note("No messages. Play something first.");
         for (int i = list.size() - 1; i >= Math.max(0, list.size() - 500); i--) out.note(line(list.get(i), time));

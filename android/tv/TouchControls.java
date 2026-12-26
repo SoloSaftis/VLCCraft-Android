@@ -11,6 +11,7 @@ import android.view.Gravity;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.util.TypedValue;
 
 /** Attach to the per-playback surface, never the persistent home container. */
@@ -69,6 +70,44 @@ final class TouchControls {
             toggle.setText(text);
             toggle.setContentDescription(text + " playback");
         }
+    }
+
+    interface Drag { void move(float x, float y); }
+
+    /** Cover the normal tap and seek targets while moving the picture. */
+    static View navigation(Activity a, boolean zoom, Drag drag, Runnable smaller, Runnable larger, Runnable done) {
+        FrameLayout area = new FrameLayout(a);
+        area.setOnTouchListener(new View.OnTouchListener() {
+            float x, y;
+            public boolean onTouch(View v, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    drag.move((x - event.getX()) / Math.max(1,v.getWidth()),
+                            (y - event.getY()) / Math.max(1,v.getHeight()));
+                }
+                x = event.getX();
+                y = event.getY();
+                return true;
+            }
+        });
+        LinearLayout row = new LinearLayout(a);
+        row.setBackgroundColor(Theme.p.panel);
+        row.setGravity(Gravity.CENTER);
+        android.widget.TextView hint = new android.widget.TextView(a);
+        hint.setText(zoom ? "Drag to move" : "Drag to look around");
+        hint.setTextColor(Theme.p.text);
+        hint.setPadding(dp(a,12),0,dp(a,4),0);
+        hint.setSingleLine();
+        hint.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,TypedValue.COMPLEX_UNIT_SP);
+        row.addView(hint,dp(a,zoom ? 116 : 160),dp(a,48));
+        if (zoom) {
+            row.addView(button(a, "−", "Zoom out", smaller),dp(a,56),dp(a,48));
+            row.addView(button(a, "+", "Zoom in", larger),dp(a,56),dp(a,48));
+        }
+        row.addView(button(a, "Done", "Done", done),dp(a,84),dp(a,48));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2,-2,Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = dp(a,16);
+        area.addView(row,lp);
+        return area;
     }
 
     static void attach(Activity a, View view, Runnable reveal, Runnable back, Runnable ahead,

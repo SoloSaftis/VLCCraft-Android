@@ -71,6 +71,7 @@ final class ProgrammeGuide {
 
     AlertDialog start() {
         dialog.show();
+        dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Theme.p.panel));
         dialog.getWindow().setLayout(activity.getResources().getDisplayMetrics().widthPixels * 3/4,
                 WindowManager.LayoutParams.MATCH_PARENT);
         refresh.run();

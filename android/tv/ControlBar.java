@@ -113,6 +113,7 @@ final class ControlBar {
             TextView v = buttons.get(i);
             PlayerLayout.Control c = controls.get(i);
             boolean ready = host.player() != null && available(i, menu);
+            v.setEnabled(ready);
             v.setVisibility(ready || host.player() == null ? View.VISIBLE : View.GONE);
             switch (c.id) {
                 case "play": v.setText(host.paused() ? "Play" : "Pause"); break;
@@ -188,6 +189,7 @@ final class ControlBar {
     }
 
     private void press(int index) {
+        if (host.player() == null || !buttons.get(index).isEnabled()) return;
         String action = controls.get(index).action;
         if (action.startsWith("menu:")) {
             for (String entry : action.substring(5).split("\\|")) if (host.menu(entry)) break;

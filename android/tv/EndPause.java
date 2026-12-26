@@ -12,6 +12,8 @@ final class EndPause {
         held = false;
     }
 
+    boolean held() { return held; }
+
     boolean observe(int state, boolean paused) {
         if (state == 2) settling = 0;
         if (!enabled || state != 3 || paused || held) return false;

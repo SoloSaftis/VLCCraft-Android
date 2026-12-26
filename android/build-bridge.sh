@@ -46,7 +46,7 @@ for abi in "${abis[@]}"; do
     done
     if [[ ${1:-} != --objects ]]; then
         lib=.work/engine/$abi
-        "$cc" -shared -Wl,-z,defs,-z,max-page-size=16384 -o "$out/$abi/libcraft.so" "${objects[@]}" -L"$lib" -lvlc "$contrib"/lib/lib{bluray,xml2,freetype,png16,z,iconv,charset}.a -Wl,--exclude-libs,ALL -Wl,--gc-sections -landroid -llog -lm -ldl
+        "$cc" -shared -Wl,-Map,"$out/$abi/bridge.map" -Wl,-z,defs,-z,max-page-size=16384 -o "$out/$abi/libcraft.so" "${objects[@]}" -L"$lib" -lvlc "$contrib"/lib/lib{bluray,xml2,freetype,png16,z,iconv,charset}.a -Wl,--exclude-libs,ALL -Wl,--gc-sections -landroid -llog -lm -ldl
         "$bin/llvm-strip" --strip-unneeded "$out/$abi/libcraft.so"
         (cd .. && python3 android/redact-build-root.py "android/$out/$abi/libcraft.so")
     fi

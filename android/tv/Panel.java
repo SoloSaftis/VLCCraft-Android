@@ -102,7 +102,7 @@ final class Panel {
         else panel.setPadding(dp(20),dp(24),dp(24),dp(18));
         panel.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{Theme.p.panel, Theme.p.base}));
-        TextView brand = text("VLCCRAFT   /   PLAYBACK",12,Theme.p.accent);
+        TextView brand = text("VLCCRAFT",12,Theme.p.accent);
         brand.setLetterSpacing(.13f);
         brand.setPadding(dp(12),0,0,dp(6));
         if (!touch) panel.addView(brand,-1,-2);

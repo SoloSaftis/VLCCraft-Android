@@ -36,9 +36,15 @@ final class PictureMenu {
         rows[rows.length - 1] = "Reset all picture settings";
         shown.accept(Panel.show(activity, "Picture and upscaling", rows, i -> {
             if (i == rows.length - 1) {
-                for (int j = 0; j < c.values.length; j++) choose(c, j, PictureConfig.ITEMS[j].neutral);
-                changed.accept(c);
-                open();
+                AlertDialog confirm = Panel.show(activity, "Reset all picture settings?", new String[]{"Cancel", "Reset"}, choice -> {
+                    if (choice == 1) {
+                        for (int j = 0; j < c.values.length; j++) choose(c, j, PictureConfig.ITEMS[j].neutral);
+                        changed.accept(c);
+                    }
+                    open();
+                });
+                confirm.setOnCancelListener(d -> open());
+                shown.accept(confirm);
             } else section(PictureConfig.SECTIONS[i], 0);
         }));
     }

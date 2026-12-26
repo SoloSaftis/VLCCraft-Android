@@ -161,6 +161,10 @@ final class DiscSession {
         return best;
     }
 
+    boolean endedTitle(Player player) {
+        return key >= 0 && step >= TRACKS && PlaybackPolicy.titleEnded(current,player.title(),now,length);
+    }
+
     void tick(Player player, int state) {
         if (state != 2 && state != 3) return;
         now = player.timeMs(false);
@@ -212,7 +216,7 @@ final class DiscSession {
         step = audio >= 0 || subtitle > -2 ? TRACKS : PLAYING;
         if (chapter > 0) { player.setChapter(chapter); return; }
         long at = start >= 0 ? start : fresh ? 0 : saved(activity, disc, key);
-        if (at >= 5000 && at < length - 5000 && player.seekToMs(at)) host.show("Resumed at " + DiscInfo.clock(at));
+        if ((fresh ? at > 0 : at >= 5000 && at < length - 5000) && player.seekToMs(at)) host.show("Resumed at " + DiscInfo.clock(at));
     }
 
     private void tracks(Player player) {
@@ -230,6 +234,26 @@ final class DiscSession {
             } else waiting = true;
         }
         if (!waiting || now > (start >= 0 ? start : 0) + 20000) step = PLAYING;
+    }
+
+    int playingTitle() { return step >= POSITION ? key : -1; }
+
+    /** Use page order, even when the player enumerates playlists differently. */
+    DiscSession repeat(int mode, long at) {
+        if (key < 0 || step < TRACKS) return null;
+        List<DiscInfo.Title> titles = disc.info.titles.isEmpty() ?
+                DiscInfo.playerTitles(rows,disc.info.bluray) : disc.info.titles;
+        int[] page = new int[titles.size()];
+        for (int i = 0; i < page.length; i++) page[i] = titles.get(i).key;
+        int wanted = PlaybackPolicy.repeatTitle(mode,key,page);
+        DiscSession next = start(activity,host,disc,wanted,FROM_START);
+        if (wanted == key) {
+            next.start = at;
+            next.angle = angle;
+            next.audio = picked;
+            next.subtitle = pickedSubtitle;
+        }
+        return next;
     }
 
     /** Remember a manual choice for the next resume. */
@@ -310,7 +334,11 @@ final class DiscSession {
         DiscInfo info = disc.info;
         if (info.menu == DiscInfo.MENU) menu.put("Disc menu", () -> {
             popup = false;
-            if (menus || !info.bluray) player.topMenu();
+            if (menus || !info.bluray) {
+                save(false);
+                key = -1; // Explicit navigation is never a natural title end.
+                player.topMenu();
+            }
             else { save(false); host.restart(start(activity, host, disc, MENU, 0)); }
         });
         if (menus && info.bluray && current > 0) menu.put("Popup menu", () -> {

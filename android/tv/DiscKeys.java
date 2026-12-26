@@ -11,35 +11,36 @@ import android.os.storage.*;
 import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
-import io.github.solosaftis.vlccraft.KeyDatabase.Result;
+import io.github.solosaftis.vlccraft.KeyFile.Result;
 import io.github.solosaftis.vlccraft.core.OpticalDrive;
 import java.io.*;
-import java.net.URL;
 import java.util.*;
-import java.util.function.Consumer;
-import javax.net.ssl.HttpsURLConnection;
 
-/**
- * The desktop player's Blu-ray disc keys dialog for a remote control. Databases
- * live in private storage that Android does not back up. Their contents are
- * never logged, and a download starts only after the user confirms it.
- */
-final class DiscKeys {
+/** Picker and private storage for key files. KeySource adds the download. */
+abstract class DiscKeys {
+    void addSources(LinearLayout box) {}
+    void refreshSources() {}
+    void focus(boolean initial) { choose.requestFocus(); }
+    void cancel() {}
+    String success(Result result) {
+        return result == Result.INSTALLED ? "Database installed. Reopen the disc." : null;
+    }
+
     static final int PICK = 15;
-    private static final String PATH = "bluray-keydb", LANGUAGE = "bluray-keydb-language";
+    static final String PATH = "bluray-keydb";
     private static DiscKeys current;
-    private final Activity activity;
-    private final SharedPreferences prefs;
-    private final File root;
-    private final Handler main = new Handler(Looper.getMainLooper());
+    final Activity activity;
+    final SharedPreferences prefs;
+    final File root;
+    final Handler main = new Handler(Looper.getMainLooper());
     private AlertDialog dialog;
-    private TextView notice, status;
-    private Button selection, choose, clear, edition, download, remove;
-    private volatile HttpsURLConnection transfer;
-    private volatile boolean closed;
-    private boolean busy;
+    private TextView notice;
+    TextView status;
+    private Button selection, choose, clear, remove;
+    volatile boolean closed;
+    boolean busy;
 
-    private DiscKeys(Activity activity, SharedPreferences prefs) {
+    DiscKeys(Activity activity, SharedPreferences prefs) {
         this.activity = activity;
         this.prefs = prefs;
         root = root(activity);
@@ -56,13 +57,7 @@ final class DiscKeys {
 
     static String label(SharedPreferences prefs) {
         String path = prefs.getString(PATH, "");
-        return "Blu-ray disc keys  ·  " + (path.isEmpty() || !new File(path).isFile() ? "None" : name(path));
-    }
-
-    private static String name(String path) {
-        String code = new File(path).getParentFile().getName();
-        int i = Arrays.asList(KeyDatabase.CODES).indexOf(code);
-        return i < 0 ? "Local file" : KeyDatabase.LANGUAGES[i];
+        return "Blu-ray disc keys  ·  " + (path.isEmpty() || !new File(path).isFile() ? "None" : KeySource.name(path));
     }
 
     static AlertDialog show(Activity a, SharedPreferences prefs, String reason) {
@@ -70,7 +65,7 @@ final class DiscKeys {
             current.reason(reason);
             return current.dialog;
         }
-        current = new DiscKeys(a, prefs);
+        current = new KeySource(a, prefs);
         return current.open(reason);
     }
 
@@ -91,7 +86,7 @@ final class DiscKeys {
         return v;
     }
 
-    private Button button(LinearLayout box, String label, Runnable action) {
+    Button button(LinearLayout box, String label, Runnable action) {
         Button b = new Button(activity);
         b.setText(label);
         b.setAllCaps(false);
@@ -125,6 +120,11 @@ final class DiscKeys {
         notice.setVisibility(reason == null || reason.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    /** Plain text, since many TVs have no browser. */
+    static final String HELP = "Your own key file\n1. Copy KEYDB.cfg to a USB stick or the Download folder.\n"
+        + "2. Choose it on this page. VLCCraft keeps a private copy.\n3. Open the disc again."
+        + KeySource.HELP + "\n\nBlu-ray support uses libaacs by VideoLAN:\nvideolan.org/developers/libaacs.html";
+
     private AlertDialog open(String reason) {
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -137,12 +137,10 @@ final class DiscKeys {
         notice.setPadding(0, dp(8), 0, 0);
         box.addView(notice);
         reason(reason);
-        TextView help = text("Choose a local KEYDB.cfg or download a language edition, then reopen the disc.",
-            15, Theme.p.muted);
+        TextView help = text(KeySource.INTRO, 15, Theme.p.muted);
         help.setPadding(0, dp(8), 0, dp(6));
         box.addView(help);
-        edition = button(box, "", this::chooseEdition);
-        download = button(box, "Download or update KEYDB…", this::confirm);
+        addSources(box);
         selection = button(box, "", this::chooseInstalled);
         choose = button(box, "Choose a local file…", this::choose);
         clear = button(box, "Use default (no database)", () -> {
@@ -151,12 +149,7 @@ final class DiscKeys {
         });
         remove = button(box, "Delete stored databases…", this::confirmRemoval);
         button(box, "Help", () -> new AlertDialog.Builder(activity).setTitle("Blu-ray disc keys").setMessage(
-            "Download or update\nSelect a language and confirm the download. VLCCraft checks the archive before "
-            + "replacing its own copy. Use the same button to check for a newer edition. The language affects "
-            + "database titles, not movie audio.\n\nUse a local file\nChoose a KEYDB.cfg in Download or on a USB "
-            + "disk. Extract ZIP files first. VLCCraft keeps its own private copy.\n\nRetry playback\nReopen the "
-            + "disc from Home. If playback still fails, the database may not cover this disc or the drive may be "
-            + "incompatible.").setPositiveButton("Close", null).show());
+            HELP).setPositiveButton("Close", null).show());
         button(box, "Close", () -> dialog.dismiss());
         status = text("", 15, Theme.p.accent);
         status.setMinLines(2);
@@ -173,18 +166,12 @@ final class DiscKeys {
         dialog.getWindow().setLayout(Math.min(screen, dp(620)), -2);
         dialog.setOnDismissListener(d -> {
             closed = true;
-            HttpsURLConnection running = transfer;
-            if (running != null) new Thread(running::disconnect).start();
+            cancel();
             if (current == this) current = null;
         });
         refresh(null);
-        edition.requestFocus();
+        focus(true);
         return dialog;
-    }
-
-    private String code() { return prefs.getString(LANGUAGE, "eng"); }
-    private String language() {
-        return KeyDatabase.LANGUAGES[Math.max(0, Arrays.asList(KeyDatabase.CODES).indexOf(code()))];
     }
 
     private List<File> stored() {
@@ -197,14 +184,14 @@ final class DiscKeys {
         return files;
     }
 
-    private void refresh(String message) {
+    void refresh(String message) {
         String path = prefs.getString(PATH, "");
         File file = new File(path);
         boolean found = !path.isEmpty() && file.isFile() && file.length() > 0;
-        edition.setText("Language edition  ·  " + language());
-        selection.setText("Database in use  ·  " + (found ? name(path) : "None"));
+        refreshSources();
+        selection.setText("Database in use  ·  " + (found ? KeySource.name(path) : "None"));
         List<File> stored = stored();
-        for (Button b : new Button[]{edition, download, choose}) b.setEnabled(!busy);
+        choose.setEnabled(!busy);
         selection.setEnabled(!busy && !stored.isEmpty());
         clear.setEnabled(!busy && !path.isEmpty());
         remove.setEnabled(!busy && !stored.isEmpty());
@@ -215,22 +202,12 @@ final class DiscKeys {
                 file.length() / 1e6, android.text.format.DateFormat.getDateFormat(activity).format(new Date(file.lastModified()))));
     }
 
-    private void chooseEdition() {
-        String[] labels = KeyDatabase.LANGUAGES.clone();
-        int row = Math.max(0, Arrays.asList(KeyDatabase.CODES).indexOf(code()));
-        labels[row] = "✓  " + labels[row];
-        Panel.showAt(activity, "Database language edition", labels, row, i -> {
-            prefs.edit().putString(LANGUAGE, KeyDatabase.CODES[i]).apply();
-            refresh(null);
-        });
-    }
-
     private void chooseInstalled() {
         List<File> files = stored();
         String[] labels = new String[files.size()];
         for (int i = 0; i < labels.length; i++) {
             String path = files.get(i).getPath();
-            labels[i] = (path.equals(prefs.getString(PATH, "")) ? "✓  " : "") + name(path);
+            labels[i] = (path.equals(prefs.getString(PATH, "")) ? "✓  " : "") + KeySource.name(path);
         }
         Panel.show(activity, "Stored databases", labels, i -> select(files.get(i), "Database selected. Reopen the disc."));
     }
@@ -253,7 +230,7 @@ final class DiscKeys {
     }
 
     // Background work reports back only while this window is open.
-    private void run(String message, java.util.concurrent.Callable<Result> work, File target) {
+    void run(String message, java.util.concurrent.Callable<Result> work, File target) {
         busy = true;
         refresh(message);
         new Thread(() -> {
@@ -264,82 +241,23 @@ final class DiscKeys {
             main.post(() -> {
                 if (closed || activity.isDestroyed()) return;
                 busy = false;
-                if (got == Result.INSTALLED) select(target, "Database installed. Reopen the disc.");
-                else if (got == Result.CURRENT) select(target, "No newer database available. Reopen the disc.");
+                String installed = success(got);
+                if (installed != null) select(target, installed);
                 else refresh(got == Result.INVALID ? "Database validation failed. The existing file was kept."
                     : got == Result.FILE_SYSTEM ? "The database could not be saved. Check the free space on this device."
-                    : "Download failed or timed out. Check the connection and try again.");
-                download.requestFocus();
+                    : KeySource.ERROR);
+                focus(false);
             });
         }, "disc-keys").start();
-    }
-
-    private void confirm() {
-        String code = code(), address = KeyDatabase.address(code);
-        if (address == null) return;
-        AlertDialog ask = new AlertDialog.Builder(activity).setTitle("Download disc database")
-            .setMessage("Download the " + language() + " database from FindVUK (" + KeyDatabase.HOST + ")?\n\n"
-                + "Only download data you are authorized to use. The provider sees your IP address and language "
-                + "choice. No disc identifiers or local keys are sent. A newer version replaces only VLCCraft's "
-                + "own copy on this device.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Download", (d, i) -> {
-                File target = KeyDatabase.target(root, code);
-                run("Connecting to FindVUK…", () -> fetch(address, target), target);
-            }).show();
-        ask.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
-    }
-
-    private void progress(String message) { main.post(() -> { if (!closed && busy) status.setText(message); }); }
-
-    private Result fetch(String address, File target) throws IOException {
-        if (!root.isDirectory() && !root.mkdirs()) return Result.FILE_SYSTEM;
-        File archive = new File(root, "download.zip");
-        long deadline = SystemClock.elapsedRealtime() + 180000;
-        HttpsURLConnection http = (HttpsURLConnection)new URL(address).openConnection();
-        transfer = http;
-        try {
-            http.setInstanceFollowRedirects(false);
-            http.setUseCaches(false);
-            http.setConnectTimeout(20000);
-            http.setReadTimeout(20000);
-            // Ask for the archive as it is stored, so its size can be checked.
-            http.setRequestProperty("Accept-Encoding", "identity");
-            http.setRequestProperty("User-Agent", "Mozilla/5.0");
-            if (closed || http.getResponseCode() != 200) return null;
-            long length = http.getContentLengthLong(), total = 0, shown = 0;
-            if (length == 0 || length > KeyDatabase.MAX_ARCHIVE) return Result.INVALID;
-            try (InputStream in = http.getInputStream(); FileOutputStream out = new FileOutputStream(archive)) {
-                byte[] block = new byte[64 * 1024];
-                for (int n; (n = in.read(block)) >= 0; ) {
-                    total += n;
-                    if (total > KeyDatabase.MAX_ARCHIVE) return Result.INVALID;
-                    if (closed || SystemClock.elapsedRealtime() > deadline) return null;
-                    try { out.write(block, 0, n); }
-                    catch (IOException e) { return Result.FILE_SYSTEM; }
-                    if (total - shown > 256 * 1024) {
-                        shown = total;
-                        progress(String.format(Locale.ROOT, "Downloading from FindVUK… %.1f MiB", total / 1048576.0));
-                    }
-                }
-            }
-            if (length > 0 && length != total) return Result.INVALID;
-            progress("Checking the database…");
-            return KeyDatabase.install(archive, target);
-        } finally {
-            transfer = null;
-            http.disconnect();
-            archive.delete();
-        }
     }
 
     private interface Source { InputStream open() throws IOException; }
 
     private void copy(Source source) {
-        File target = KeyDatabase.target(root, "local");
+        File target = KeyFile.target(root, "local");
         run("Copying the database…", () -> {
             try (InputStream in = source.open()) {
-                return in == null ? Result.FILE_SYSTEM : KeyDatabase.importFile(in, target);
+                return in == null ? Result.FILE_SYSTEM : KeyFile.importFile(in, target);
             } catch (IOException | SecurityException e) { return Result.FILE_SYSTEM; }
         }, target);
     }
@@ -373,14 +291,14 @@ final class DiscKeys {
                     activity.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:" + activity.getPackageName())));
                 } catch (ActivityNotFoundException | SecurityException e) {
-                    refresh("This device has no file access setting. Use the download instead.");
+                    refresh("This device has no file access setting." + KeySource.ACCESS);
                 }
             }).show();
     }
 
     private void roots() {
         Map<String, File> places = new LinkedHashMap<>();
-        places.put("Download", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
+        places.put(KeySource.FOLDER, Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
         for (StorageVolume v : activity.getSystemService(StorageManager.class).getStorageVolumes()) {
             File f = null;
             if (Build.VERSION.SDK_INT >= 30) f = v.getDirectory();
@@ -421,6 +339,6 @@ final class DiscKeys {
     static void permission(Activity a, boolean granted) {
         if (current == null || current.activity != a || !current.dialog.isShowing()) return;
         if (granted) current.roots();
-        else current.refresh("File access was not allowed. Use the download instead.");
+        else current.refresh("File access was not allowed." + KeySource.ACCESS);
     }
 }

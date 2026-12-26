@@ -28,12 +28,37 @@ final class EngineOptions {
         return now == null ? Collections.emptyMap() : now;
     }
 
-    private static synchronized void read() {
-        if (catalog != null) return;
+    static Map<String,EngineOption> parse(String records) {
+        Map<String,EngineOption> options = EngineOption.parse(records);
+        if (options.isEmpty()) return Collections.emptyMap();
         String extra = EngineOption.record("http-user-agent", "User agent", "Name sent to web servers. Empty uses VLC's own.")
             + EngineOption.record("http-referrer", "Referrer", "Page address sent to web servers that require one.");
-        try { catalog = Collections.unmodifiableMap(EngineOption.parse(Engine.describeOptions() + extra)); }
+        EngineOption.parse(extra).forEach(options::putIfAbsent);
+        return Collections.unmodifiableMap(options);
+    }
+
+    private static synchronized void read() {
+        if (catalog != null) return;
+        try { catalog = parse(Engine.describeOptions()); }
         catch (RuntimeException | LinkageError e) { catalog = Collections.emptyMap(); }
+    }
+
+    /** Null while loading, empty after a failed read, populated on success. */
+    static boolean ready(SettingsRows rows) {
+        return ready(rows, catalog);
+    }
+
+    static boolean ready(SettingsRows rows, Map<String,EngineOption> now) {
+        if (now == null) rows.note("Reading player options…");
+        else if (now.isEmpty()) {
+            rows.note("Could not read player options.");
+            rows.action("Retry", "", null, null).open = screen -> {
+                if (catalog != null && catalog.isEmpty()) catalog = null;
+                load(screen::refresh);
+                screen.refresh();
+            };
+        } else return true;
+        return false;
     }
 
     /** Reads the option list once. ready runs on the main thread, at once when it is there already. */

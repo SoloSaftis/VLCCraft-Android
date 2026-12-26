@@ -1,10 +1,10 @@
 # VLCCraft for Android TV
 
-Development build for Android TV and Google TV (Android 8.0 or later), tested on the Google TV Streamer (4K). This VLC 4 fork plays local and network media and reads DVD and Blu-ray discs from a USB drive.
+Development build for Android TV and Google TV (Android 8.0 or later), with earlier tests on the Google TV Streamer (4K). This VLC 4 fork plays local and network media and has experimental USB disc support. The public build includes libaacs. No Blu-ray keys or key database are included. You can choose your own key file, or download one in the app after a warning. We suggest using this only for science and research, with discs you own. Protected Blu-rays do not play without a key file. See [release notes](RELEASE_NOTES.md), [privacy](../README.md#privacy) and [GPLv3](../COPYING.GPLv3) for the combined app.
 
 ## Build
 
-From the repository root on Linux x86_64, use Git, Python 3, JDK 21, GNU build tools, binutils, curl, unzip, OpenSSL and the build prerequisites in the desktop README. The bootstrap builds missing VLC host tools locally. Set JAVA_HOME to your JDK or unpack one at android/.work/jdk. Keep the test signing key in a writable XDG_RUNTIME_DIR outside the checkout.
+From the repository root on Linux x86_64, use Git, Python 3.12 or newer, JDK 21, GNU build tools, binutils, curl, unzip, OpenSSL and the build prerequisites in the desktop README. The bootstrap builds missing VLC host tools locally. Set JAVA_HOME to your JDK or unpack one at android/.work/jdk. Keep the test signing key in a writable XDG_RUNTIME_DIR outside the checkout.
 
 After accepting the [Android SDK terms](https://developer.android.com/studio/terms), run the following once. Leave ANDROID_HOME and ANDROID_NDK unset to use the local SDK.
 
@@ -12,7 +12,7 @@ After accepting the [Android SDK terms](https://developer.android.com/studio/ter
 android/setup-sdk.sh --accepted-sdk-terms
 ```
 
-Build both signed ARM packages with one command. It fetches pinned VideoLAN build scripts and builds this checkout's VLC engine, JNI bridge and TV application. Set JOBS to limit parallelism. A cold build requires network access and substantial disk space. The bootstrap may regenerate po/Makefile.in.in. Keep generated changes out of commits.
+Build both test-signed ARM packages with one command. It fetches pinned VideoLAN build scripts and builds this checkout's VLC engine, JNI bridge and TV application. Set JOBS to limit parallelism. A cold build requires network access and substantial disk space. The bootstrap may regenerate po/Makefile.in.in. Keep generated changes out of commits.
 
 ```sh
 android/build-tv.sh
@@ -22,7 +22,7 @@ For a combined 32-bit and 64-bit ARM test APK, run `android/package-arm.sh` afte
 
 The individual development APKs are in android/.work/tv. Pass arm64-v8a or armeabi-v7a for one target, or --emulator for x86_64. For UI-only changes after the engine builds, use `android/build-tv.sh both --package-only`. Open the project folder as source in Android Studio and use the terminal for these scripts. There is no Gradle project yet.
 
-The test key and its generated password live in the current login runtime directory under vlccraft-probe. A new login may require uninstalling the previous APK, losing its local data. No release key exists. Confirm the provisional application ID before publishing.
+The test key and its generated password live in the current login runtime directory under vlccraft-probe. A new login may require uninstalling the previous APK, losing its local data. For permanent signing see [release builds](RELEASE.md).
 
 ## Install and play
 
@@ -48,7 +48,7 @@ Choose **Browse device videos** or **Browse music** for Android-indexed media, i
 | Play, Pause, Stop, Next or Previous | Control playback through Android MediaSession. Next and Previous require a queue |
 | Back | Hide statistics or controls, then stop and return home |
 
-DVD menus take priority over directional keys. For files with a known duration, **Go to time** lets you select hours, minutes and seconds with Left and Right. Adjust with Up and Down, confirm with OK or cancel with Back. Backgrounding stops playback.
+DVD menus take priority over directional keys. For files with a known duration, **Go to time** lets you select hours, minutes and seconds with Left and Right. Adjust with Up and Down, confirm with OK or cancel with Back. Music can continue in the background and video can continue in picture-in-picture.
 
 - **Audio and subtitle languages** on Home sets preferences for the next file. Choose VLC defaults, the device language or a preferred language. Subtitles also offer Off. Use Down to override tracks during playback.
 - **Video** options under Down include picture size, aspect ratio, crop and zoom. Where available, Picture adjustments offers brightness, contrast, hue, saturation, gamma and deinterlacing. Save video frame captures eligible local VLC playback to Pictures/VLCCraft on Android 10 or later, or app storage on older versions.

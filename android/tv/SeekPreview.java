@@ -95,8 +95,11 @@ final class SeekPreview {
         MAIN.removeCallbacks(load);
         MAIN.removeCallbacks(hide);
         hide.run();
-        if (panel != null && panel.getParent() instanceof FrameLayout)
-            ((FrameLayout) panel.getParent()).removeView(panel);
+        android.view.View old = panel;
+        // A surface can go away while Android walks through the views. Removing one then crashes.
+        if (old != null) MAIN.post(() -> {
+            if (old.getParent() instanceof FrameLayout) ((FrameLayout) old.getParent()).removeView(old);
+        });
         panel = null;
         image = null;
         time = null;

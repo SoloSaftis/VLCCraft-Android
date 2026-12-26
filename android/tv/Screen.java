@@ -37,6 +37,7 @@ abstract class Screen {
     boolean grid;
     int selected;
     boolean toolFocus;
+    int toolIndex;
     final List<Row> rows = new ArrayList<>();
     final List<Tool> tools = new ArrayList<>();
 

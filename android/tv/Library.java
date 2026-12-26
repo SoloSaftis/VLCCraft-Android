@@ -230,6 +230,17 @@ final class Library {
         return v;
     }
 
+    static void addBack(LinearLayout header, Runnable action) {
+        TextView back = new TextView(header.getContext());
+        back.setText("←  Back");
+        back.setTextSize(16);
+        back.setTextColor(Theme.p.accent);
+        back.setGravity(Gravity.CENTER);
+        back.setOnClickListener(v -> action.run());
+        back.setFocusable(false);
+        header.addView(back, Math.round(96 * back.getResources().getDisplayMetrics().density), -1);
+    }
+
     private Library(Activity a, FrameLayout root, boolean music, Executor worker, BooleanSupplier valid,
                     BiConsumer<List<Entry>, Integer> play, Consumer<String> home) {
         this.a = a;
@@ -248,6 +259,7 @@ final class Library {
             new int[]{Theme.p.panel, Theme.p.base}));
         LinearLayout header = new LinearLayout(a);
         header.setGravity(Gravity.CENTER_VERTICAL);
+        if (touch) addBack(header, () -> { if (current()) home.accept(""); });
         heading = label(music ? "Music" : "Videos", 26);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));

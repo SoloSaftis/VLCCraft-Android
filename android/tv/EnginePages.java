@@ -11,7 +11,7 @@ final class EnginePages {
         @Override public String category() { return category; }
         @Override public String title() { return title; }
         @Override public void rows(Activity a, SettingsRows rows) {
-            if (EngineOptions.all().isEmpty()) rows.note("Reading the player's options…"); else fill(a, rows);
+            if (EngineOptions.ready(rows)) fill(a, rows);
         }
         abstract void fill(Activity a, SettingsRows rows);
     }

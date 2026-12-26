@@ -42,6 +42,20 @@ def check_java(apk, api):
                'android/media/AudioTrack.isDirectPlaybackSupported(Landroid/media/AudioFormat;Landroid/media/AudioAttributes;)Z': 29,
                'android/os/storage/StorageVolume.getDirectory()Ljava/io/File;': 30,
                'android/os/Environment.isExternalStorageManager()Z': 30,
+               # DeviceProbe, Artwork, Info and PlaybackExtras guard these by SDK_INT.
+               'android/media/MediaDrm.getConnectedHdcpLevel()I': 28,
+               'android/content/ContentResolver.loadThumbnail(Landroid/net/Uri;Landroid/util/Size;Landroid/os/CancellationSignal;)Landroid/graphics/Bitmap;': 29,
+               'android/media/MediaCodecInfo$VideoCapabilities$PerformancePoint.<init>(III)V': 29,
+               'android/media/MediaCodecInfo$VideoCapabilities$PerformancePoint.covers(Landroid/media/MediaCodecInfo$VideoCapabilities$PerformancePoint;)Z': 29,
+               'android/media/MediaCodecInfo$VideoCapabilities.getSupportedPerformancePoints()Ljava/util/List;': 29,
+               'android/media/MediaCodecInfo.isAlias()Z': 29,
+               'android/os/PowerManager.getCurrentThermalStatus()I': 29,
+               'android/provider/MediaStore.createWriteRequest(Landroid/content/ContentResolver;Ljava/util/Collection;)Landroid/app/PendingIntent;': 30,
+               'android/media/AudioDescriptor.getDescriptor()[B': 31,
+               'android/media/AudioDescriptor.getStandard()I': 31,
+               'android/media/AudioDeviceInfo.getAudioDescriptors()Ljava/util/List;': 31,
+               'android/view/Display$Mode.getAlternativeRefreshRates()[F': 31,
+               'android/view/Display$Mode.getSupportedHdrTypes()[I': 34,
                'android/view/Surface.setFrameRate(FII)V': 31}
     dex = output(TOOLS/'dexdump', '-d', apk)
     calls = set(re.findall(r'invoke-[^\n]+?\}, L(android/[^;]+);\.([^:]+):([^ ]+) // method@', dex))

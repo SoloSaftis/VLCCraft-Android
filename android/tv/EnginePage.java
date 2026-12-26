@@ -10,7 +10,7 @@ final class EnginePage implements SettingsPage {
     @Override public String title() { return ""; }
 
     @Override public void rows(Activity a, SettingsRows rows) {
-        if (EngineOptions.all().isEmpty()) { rows.note("Reading the player's options…"); return; }
+        if (!EngineOptions.ready(rows)) return;
         if (EngineOptions.suspended(a)) {
             rows.note("Your changed player options are off, because playback did not start with them.");
             rows.action("Use them again", "Try the changed options with the next file.", null,

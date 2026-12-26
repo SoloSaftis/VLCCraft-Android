@@ -7,6 +7,14 @@ import java.util.*;
 final class QueueOps {
     private QueueOps() {}
 
+    static <T,K> int appendMissing(List<T> queue, List<T> found, java.util.function.Function<T,K> key) {
+        Set<K> seen = new HashSet<>();
+        for (T item : queue) seen.add(key.apply(item));
+        int before = queue.size();
+        for (T item : found) if (seen.add(key.apply(item))) queue.add(item);
+        return queue.size() - before;
+    }
+
     /** Identity search. The same song can be queued twice. */
     private static <T> int find(List<T> queue, T item) {
         for (int i = 0; i < queue.size(); i++) if (queue.get(i) == item) return i;
@@ -42,6 +50,12 @@ final class QueueOps {
         if (from < index && to >= index) return index - 1;
         if (from > index && to <= index) return index + 1;
         return index;
+    }
+
+    /** Select the following row, or the previous one at the end. Empty lists start at zero. */
+    static <T> int removeSelected(List<T> queue, int row) {
+        queue.remove(row);
+        return Math.max(0, Math.min(row, queue.size() - 1));
     }
 
     /** The playing row stays. Returns the unchanged index when asked to remove it. */

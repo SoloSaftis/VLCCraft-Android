@@ -178,15 +178,21 @@ static bool subpicture_NeedDraw(vout_display_t *vd,
         if (!sub->clear)
             return false;
         sub->clear = false;
+        /* Nothing is shown any more. A newly chosen track counts from 0 again,
+         * its first cue must not be taken for the one that was cleared */
+        sub->last_order = -1;
+        sub->regions.size = 0;
         /* Need to draw one last time in order to clear the current subpicture */
         return true;
     }
 
+    /* Set before any return: what gets drawn now must be cleared later, even
+     * when this is the only frame showing it (paused, then seeking) */
+    sub->clear = true;
+
     /* If the window/surface size changed, we MUST redraw */
     if (sub->place_changed)
         return true;
-
-    sub->clear = true;
 
     size_t count = subpicture->regions.size;
     const struct subpicture_region_rendered *r;

@@ -30,8 +30,6 @@ final class Recent {
     private final BiConsumer<List<Library.Entry>, Integer> play;
     private final SharedPreferences positions;
     private final ListView list;
-    private final TextView help, clear;
-    private boolean confirming;
 
     private static final class Item {
         final Uri uri;
@@ -154,21 +152,18 @@ final class Recent {
         TextView title = text("Recently played", 23, Theme.p.text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title,new LinearLayout.LayoutParams(0,-1,1));
-        clear = text("Clear history", 16, Theme.p.accent);
+        TextView clear = text("Clear history", 16, Theme.p.accent);
         clear.setGravity(Gravity.CENTER);
         clear.setFocusable(true);
         clear.setOnFocusChangeListener((v, focus) -> {
             clear.setTextColor(focus ? Theme.p.onAccent : Theme.p.accent);
             clear.setBackgroundColor(focus ? Theme.p.accent : Color.TRANSPARENT);
-            if (!focus) confirm(false);
         });
-        clear.setOnClickListener(v -> {
-            if (confirming) erase();
-            else confirm(true);
-        });
+        clear.setOnClickListener(v -> erase());
         header.addView(clear,dp(162),-1);
         panel.addView(header,-1,dp(48));
-        help = text("", 14, Theme.p.muted);
+        TextView help = text(items.isEmpty() ? "Play a local video or song to see it here."
+            : "OK   Play or resume     ·     Hold OK   Start over     ·     ↑   Clear history", 14, Theme.p.muted);
         panel.addView(help,-1,dp(42));
         list = new ListView(a);
         list.setDivider(new ColorDrawable(Theme.p.border));
@@ -196,38 +191,37 @@ final class Recent {
         });
         panel.addView(list, new LinearLayout.LayoutParams(-1,0,1));
         dialog.setContentView(panel);
-        dialog.setOnKeyListener((d, key, event) -> {
-            if (!confirming || key != KeyEvent.KEYCODE_BACK) return false;
-            if (event.getAction() == KeyEvent.ACTION_UP) {
-                confirm(false);
-                if (!items.isEmpty()) list.requestFocus();
-            }
-            return true;
-        });
-        confirm(false);
         dialog.show();
         if (!items.isEmpty()) list.requestFocus();
         resolveLegacy();
     }
 
-    private void confirm(boolean value) {
-        confirming = value;
-        clear.setText(value ? "Confirm clear" : "Clear history");
-        help.setText(value ? "Remove history and resume positions? Back cancels."
-                : items.isEmpty() ? "Play a local video or song to see it here."
-                : "OK   Play or resume     ·     Hold OK   Start over     ·     ↑   Clear history");
+    static void clearHistory(Context c) {
+        library(c).edit().remove(HISTORY).remove("videos").remove("music").apply();
+        new Marks(c).clearHistory();
+        WatchNext.clear(c);
+    }
+
+    static void clearPositions(Context c) {
+        removePositions(c.getSharedPreferences("positions", Context.MODE_PRIVATE), "resume:");
+        removePositions(c.getSharedPreferences("podcasts", Context.MODE_PRIVATE), "at:");
+        WatchNext.clear(c);
+    }
+
+    private static void removePositions(SharedPreferences prefs, String prefix) {
+        SharedPreferences.Editor edit = prefs.edit();
+        for (String key : prefs.getAll().keySet()) if (key.startsWith(prefix)) edit.remove(key);
+        edit.apply();
     }
 
     private void erase() {
-        library(activity).edit().remove(HISTORY).remove("videos").remove("music").apply();
-        SharedPreferences.Editor edit = positions.edit();
-        for (String key : positions.getAll().keySet())
-            if (key.startsWith("resume:")) edit.remove(key);
-        edit.apply();
-        new Marks(activity).clearHistory();
-        WatchNext.clear(activity);
-        dialog.dismiss();
-        Toast.makeText(activity, "History and resume positions cleared", Toast.LENGTH_SHORT).show();
+        Panel.showAt(activity, "Clear recent files, play counts and visits?", new String[]{"Cancel", "Clear history only", "Also clear resume positions"}, 0, i -> {
+            if (i == 0) return;
+            clearHistory(activity);
+            if (i == 2) clearPositions(activity);
+            dialog.dismiss();
+            Toast.makeText(activity, i == 2 ? "History and resume positions cleared" : "History cleared", Toast.LENGTH_SHORT).show();
+        });
     }
 
     private static String clock(long ms) {

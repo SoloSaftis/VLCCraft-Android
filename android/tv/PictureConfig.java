@@ -99,6 +99,12 @@ final class PictureConfig {
         throw new IllegalArgumentException(key);
     }
 
+    /** Touch buttons stop at the limits. Remote OK cycles through the magnified views. */
+    static float zoomStep(float zoom, boolean closer, boolean cycle) {
+        if (cycle && closer && zoom >= 4) return 1.5f;
+        return Math.max(1, Math.min(4, zoom + (closer ? .5f : -.5f)));
+    }
+
     float get(String key) { return values[index(key)]; }
     int pick(String key) { return Math.round(get(key)); }
 

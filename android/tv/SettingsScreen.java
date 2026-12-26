@@ -13,12 +13,14 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
 import java.util.function.*;
+import java.util.concurrent.*;
 
 /** Full-screen settings over Home or a paused video. Categories on the left, rows on the right. */
 final class SettingsScreen {
     private static final class Level {
         final String title;
         final Consumer<SettingsRows> content;
+        boolean background;
         int position;
         Level(String title, Consumer<SettingsRows> content) { this.title = title; this.content = content; }
     }
@@ -32,12 +34,22 @@ final class SettingsScreen {
     private final ListView menu, list;
     private final TextView title, heading, detail, hint;
     private List<SettingsRows.Row> rows = new ArrayList<>();
+    private static final ExecutorService pages = Executors.newSingleThreadExecutor();
+    private static final ExecutorService files = Executors.newSingleThreadExecutor();
+    private Future<?> pending;
+    private int revision, operation;
     private int category = -1;
     private String query = "";
+    private boolean narrow, stacked;
+    private final TextView backButton;
 
     /** closed runs once the screen is gone, for example to apply changes to the open video. */
     static SettingsScreen show(Activity a, String category, Runnable closed) {
         return new SettingsScreen(a, category, closed);
+    }
+
+    static boolean stackValues(int width, float density, float fontScale) {
+        return width < 560 * density * Math.max(1f, fontScale);
     }
 
     private int dp(int n) { return Math.round(n * density); }
@@ -79,7 +91,7 @@ final class SettingsScreen {
         window.setBackgroundDrawable(Theme.background());
         window.getDecorView().setSystemUiVisibility(a.getWindow().getDecorView().getSystemUiVisibility());
 
-        boolean narrow = a.getResources().getConfiguration().screenWidthDp < 640;
+        narrow = a.getResources().getConfiguration().screenWidthDp < 640;
         LinearLayout page = new LinearLayout(a);
         page.setPadding(dp(narrow ? 12 : 40), dp(narrow ? 14 : 26), dp(narrow ? 12 : 40), dp(narrow ? 10 : 18));
         LinearLayout left = new LinearLayout(a);
@@ -87,7 +99,9 @@ final class SettingsScreen {
         title = text("Settings", narrow ? 20 : 26, Theme.p.text);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(dp(12), 0, 0, dp(12));
-        left.addView(title);
+        backButton = button("←  Back", this::navigateBack);
+        if (touch) left.addView(backButton, -1, dp(48));
+        else left.addView(title);
         menu = listView();
         left.addView(menu, new LinearLayout.LayoutParams(-1, 0, 1));
         page.addView(left, new LinearLayout.LayoutParams(dp(narrow ? 128 : 210), -1));
@@ -112,6 +126,25 @@ final class SettingsScreen {
         hint.setSingleLine();
         right.addView(hint, -1, -2);
         page.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        page.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            boolean small = r - l < dp(640);
+            if (narrow == small) return;
+            narrow = small;
+            page.setPadding(dp(small ? 12 : 40), dp(small ? 14 : 26), dp(small ? 12 : 40), dp(small ? 10 : 18));
+            left.getLayoutParams().width = dp(small ? 128 : 210);
+            right.setPadding(dp(small ? 10 : 28), 0, 0, 0);
+            title.setTextSize(small ? 20 : 26);
+            heading.setTextSize(small ? 18 : 22);
+            detail.setLines(small ? 3 : 2);
+            menu.invalidateViews();
+        });
+        list.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            boolean stack = stackValues(r - l, density, a.getResources().getConfiguration().fontScale);
+            if (stack != stacked) {
+                stacked = stack;
+                list.invalidateViews();
+            }
+        });
         dialog.setContentView(page);
 
         menu.setOnFocusChangeListener((v, focused) ->
@@ -121,7 +154,8 @@ final class SettingsScreen {
             @Override public Object getItem(int i) { return i; }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View old, ViewGroup parent) {
-                TextView v = old == null ? text("", narrow ? 14 : 17, Theme.p.text) : (TextView) old;
+                TextView v = old == null ? text("", 17, Theme.p.text) : (TextView) old;
+                v.setTextSize(narrow ? 14 : 17);
                 v.setText(i == 0 ? "Search" : categories.get(i - 1));
                 v.setTextColor(i == category ? Theme.p.accent : i == 0 ? Theme.p.muted : Theme.p.text);
                 v.setSingleLine();
@@ -174,13 +208,14 @@ final class SettingsScreen {
         dialog.setOnKeyListener((d, key, event) -> {
             if (key != KeyEvent.KEYCODE_BACK && key != KeyEvent.KEYCODE_ESCAPE) return false;
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                if (levels.size() > 1) back();
-                else if (list.hasFocus() && !touch) menu.requestFocus();
-                else dialog.dismiss();
+                navigateBack();
             }
             return true;
         });
-        dialog.setOnDismissListener(d -> { if (closed != null) closed.run(); });
+        dialog.setOnDismissListener(d -> {
+            if (pending != null) pending.cancel(false);
+            if (closed != null) closed.run();
+        });
         dialog.show();
         window.setLayout(-1, -1);
         EngineOptions.load(this::refresh);
@@ -194,11 +229,20 @@ final class SettingsScreen {
     void dismiss() { dialog.dismiss(); }
 
     private void select(int i) {
-        if (i == category && i != 0) return;
+        if (i == category) return;
+        operation++;
         category = i;
         levels.clear();
-        if (i == 0) levels.push(new Level(query.isEmpty() ? "Search" : "Search results · " + query, this::results));
-        else levels.push(new Level(categories.get(i - 1), out -> category(categories.get(i - 1), out)));
+        if (i == 0) {
+            String term = query;
+            levels.push(new Level(term.isEmpty() ? "Search" : "Search results · " + term, out -> results(term, out)));
+            levels.peek().background = !term.isEmpty();
+        } else {
+            String name = categories.get(i - 1);
+            levels.push(new Level(name, out -> category(name, out)));
+            levels.peek().background = name.equals(SettingsPage.EXTENSIONS) || name.equals(SettingsPage.ADVANCED)
+                || name.equals(SettingsPage.SUBTITLES);
+        }
         load();
         ((BaseAdapter) menu.getAdapter()).notifyDataSetChanged();
     }
@@ -206,7 +250,7 @@ final class SettingsScreen {
     private void enter() {
         if (rows.isEmpty()) return;
         list.requestFocus();
-        list.setSelectionFromTop(Math.max(levels.peek().position, firstRow()), dp(40));
+        list.setSelectionFromTop(Math.min(rows.size() - 1, Math.max(levels.peek().position, firstRow())), dp(40));
         describe();
     }
 
@@ -216,13 +260,24 @@ final class SettingsScreen {
     }
 
     void push(String title, Consumer<SettingsRows> content) {
+        operation++;
         levels.peek().position = Math.max(0, list.getSelectedItemPosition());
         levels.push(new Level(title, content));
+        levels.peek().background = true;
         load();
         enter();
     }
 
+    private void navigateBack() {
+        if (levels.size() > 1) back();
+        else if (list.hasFocus() && !touch) menu.requestFocus();
+        else dialog.dismiss();
+    }
+
     void back() {
+        operation++;
+        // A file can also be opened directly from search results.
+        if (levels.size() == 1) { refresh(); return; }
         levels.pop();
         load();
         enter();
@@ -245,7 +300,7 @@ final class SettingsScreen {
             }));
     }
 
-    private void results(SettingsRows out) {
+    private void results(String query, SettingsRows out) {
         String needle = query.toLowerCase(Locale.ROOT).trim();
         if (!needle.isEmpty())
             for (SettingsPage page : SettingsPages.ALL) page.search(activity, needle, out);
@@ -256,6 +311,8 @@ final class SettingsScreen {
         if (Theme.apply(activity)) {
             dialog.getWindow().setBackgroundDrawable(Theme.background());
             title.setTextColor(Theme.p.text);
+            backButton.setTextColor(Theme.p.text);
+            backButton.getOnFocusChangeListener().onFocusChange(backButton, backButton.hasFocus());
             heading.setTextColor(Theme.p.accent);
             detail.setTextColor(Theme.p.muted);
             hint.setTextColor(Theme.p.muted);
@@ -264,8 +321,33 @@ final class SettingsScreen {
             list.setSelector(selector());
         }
         Level level = levels.peek();
+        int version = ++revision;
+        if (pending != null) pending.cancel(false);
         SettingsRows fresh = new SettingsRows();
-        level.content.accept(fresh);
+        if (level.background) {
+            // Detach the old actions immediately. A refresh can replace even the same level.
+            fresh.note("Loading…");
+            pending = pages.submit(() -> {
+                SettingsRows result = new SettingsRows();
+                try { level.content.accept(result); }
+                catch (RuntimeException | LinkageError e) {
+                    result.list.clear();
+                    result.note("Could not load settings.");
+                    result.action("Retry", "", null, null).open = SettingsScreen::refresh;
+                }
+                activity.runOnUiThread(() -> {
+                    if (version != revision || !current(level)) return;
+                    pending = null;
+                    rows = result.list;
+                    adapter.notifyDataSetChanged();
+                    if (list.hasFocus()) enter();
+                    describe();
+                });
+            });
+        } else {
+            pending = null;
+            level.content.accept(fresh);
+        }
         rows = fresh.list;
         StringBuilder path = new StringBuilder();
         for (Iterator<Level> i = levels.descendingIterator(); i.hasNext();) {
@@ -281,8 +363,9 @@ final class SettingsScreen {
     void refresh() {
         if (!dialog.isShowing() || levels.isEmpty()) return;
         int position = list.getSelectedItemPosition();
+        if (pending == null && position >= 0) levels.peek().position = position;
         load();
-        if (list.hasFocus() && position >= rows.size()) list.setSelection(rows.size() - 1);
+        if (pending == null && list.hasFocus() && position >= rows.size()) list.setSelection(rows.size() - 1);
     }
 
     private SettingsRows.Row selected() {
@@ -301,6 +384,7 @@ final class SettingsScreen {
         if (i < 0 || i >= rows.size()) return;
         SettingsRows.Row row = rows.get(i);
         if (row.open == null) return;
+        operation++;
         if (!row.enabled.getAsBoolean()) { toast("Unavailable with the current settings."); return; }
         row.open.accept(this);
     }
@@ -309,15 +393,54 @@ final class SettingsScreen {
         if (i < 0 || i >= rows.size()) return;
         SettingsRows.Row row = rows.get(i);
         if (row.heading || row.note) return;
+        operation++;
         List<String> labels = new ArrayList<>();
         boolean reset = row.reset != null && row.changed.getAsBoolean();
-        labels.add(reset ? "Reset to default" : row.reset != null ? "Already the default" : "Close");
+        labels.add("Close");
         if (!row.help.isEmpty()) labels.add(row.help);
         String value = row.value.get();
         if (!value.isEmpty() && !value.equals("›")) labels.add("Value  ·  " + value);
         if (!row.engine.isEmpty()) labels.add("Player option  ·  " + row.engine);
-        Panel.show(activity, row.title, labels.toArray(new String[0]), choice -> {
-            if (choice == 0 && reset) { row.reset.run(); refresh(); }
+        if (row.reset != null) labels.add(reset ? "Reset to default" : "Already the default");
+        Panel.showAt(activity, row.title, labels.toArray(new String[0]), 0, choice -> {
+            if (reset && choice == labels.size() - 1) { row.reset.run(); refresh(); }
+        });
+    }
+
+    private boolean current(Level level) {
+        return showing() && !activity.isDestroyed() && !activity.isFinishing() && levels.peek() == level;
+    }
+
+    private BooleanSupplier picking;
+
+    void pickBackup(android.content.Intent picker) {
+        picking = request();
+        try { activity.startActivityForResult(picker, Backup.REQUEST); }
+        catch (RuntimeException e) { picking = null; toast("No file picker is available."); }
+    }
+
+    void backupResult(android.content.Intent data) {
+        BooleanSupplier valid = picking;
+        picking = null;
+        if (valid != null && valid.getAsBoolean() && data != null && data.getData() != null)
+            Backup.load(this, null, data.getData());
+    }
+
+    private BooleanSupplier request() {
+        Level level = levels.peek();
+        int id = ++operation;
+        return () -> id == operation && current(level);
+    }
+
+    <T> void file(Supplier<T> work, Consumer<T> done) {
+        BooleanSupplier current = request();
+        files.execute(() -> {
+            try {
+                T result = work.get();
+                activity.runOnUiThread(() -> { if (current.getAsBoolean()) done.accept(result); });
+            } catch (RuntimeException | LinkageError e) {
+                activity.runOnUiThread(() -> { if (current.getAsBoolean()) toast("Could not access the file."); });
+            }
         });
     }
 
@@ -555,19 +678,24 @@ final class SettingsScreen {
                 v.setMinimumHeight(dp(touch ? 50 : 44));
                 v.setPadding(dp(14), dp(6), dp(14), dp(6));
                 TextView name = text("", 16, Theme.p.text), value = text("", 15, Theme.p.muted);
-                name.setMaxLines(2);
                 value.setSingleLine();
                 value.setEllipsize(TextUtils.TruncateAt.END);
-                value.setGravity(Gravity.END);
-                value.setMaxWidth(dp(300));
-                v.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                v.addView(name, -1, -2);
                 v.addView(value, -2, -2);
             }
             boolean on = row.enabled.getAsBoolean(), changed = row.changed.getAsBoolean();
             TextView name = (TextView) v.getChildAt(0), value = (TextView) v.getChildAt(1);
+            v.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) name.getLayoutParams();
+            params.width = stacked ? -1 : 0;
+            params.weight = stacked ? 0 : 1;
+            name.setMaxLines(stacked ? Integer.MAX_VALUE : 2);
+            value.setGravity(stacked ? Gravity.START : Gravity.END);
+            value.setMaxWidth(stacked ? Integer.MAX_VALUE : dp(300));
             name.setText(row.place.isEmpty() ? row.title : row.title + "\n" + row.place);
             name.setTextColor(on ? Theme.p.text : Theme.p.muted);
             value.setText(row.value.get());
+            value.setVisibility(stacked && value.length() == 0 ? View.GONE : View.VISIBLE);
             value.setTextColor(!on ? Theme.p.muted : changed ? Theme.p.accent : Theme.p.muted);
             return v;
         }

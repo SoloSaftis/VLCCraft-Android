@@ -34,6 +34,7 @@ final class SettingsRows {
         }
     }
 
+    boolean searching;
     final List<Row> list = new ArrayList<>();
 
     private Row add(Row row) { list.add(row); return row; }
@@ -137,6 +138,7 @@ final class SettingsRows {
             if (row.matches(needle)) { row.place = section; list.add(row); }
             if (row.content != null && depth < 2) {
                 SettingsRows inner = new SettingsRows();
+                inner.searching = true;
                 row.content.accept(inner);
                 addMatches(inner, needle, row.title, depth + 1);
             }

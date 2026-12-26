@@ -3,6 +3,33 @@ package io.github.solosaftis.vlccraft;
 
 /** Device-independent decisions. Preserve stored IDs for manual choices. */
 final class PlaybackPolicy {
+    /** A paused seek can be ahead of the decoder. A second Home can interrupt the reopen. */
+    static long returnPosition(long queued, long reopening, long time) {
+        if (queued >= 0) return queued;
+        return reopening >= 0 ? reopening : Math.max(0,time);
+    }
+
+    /** Next index at natural EOF. A single item is a queue of one. */
+    static int next(int repeat, int index, int count, boolean automatic, boolean stop, boolean held) {
+        if (held || stop || index < 0 || index >= count) return -1;
+        if (repeat == 2) return index;
+        if (repeat == 1) return (index + 1) % count;
+        return automatic && index + 1 < count ? index + 1 : -1;
+    }
+
+    /** A disc can jump to another title or its menu without stopping the player. */
+    static boolean titleEnded(int previous, int current, long time, long length) {
+        return previous >= 0 && current >= 0 && current != previous &&
+                time > 0 && length > 0 && time >= length - Math.min(1500, length / 5);
+    }
+
+    static int repeatTitle(int mode, int key, int[] page) {
+        if (mode != 1 || page.length == 0) return key;
+        for (int i = 0; i < page.length; i++)
+            if (page[i] == key) return page[(i + 1) % page.length];
+        return page[0];
+    }
+
     /** The desktop media library's margins: a file stopped this close to its end was watched. */
     static boolean ended(boolean complete, long now, long duration) {
         if (complete || duration <= 60000) return complete;

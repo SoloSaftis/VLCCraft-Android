@@ -38,7 +38,10 @@ final class Theme {
     static void playback(View controls, TextView song, TextView diagnostics, TextView overlay,
                          TextView badge, ProgressBar timeline, TextView instructions) {
         if (controls == null) return;
-        controls.setBackground(background());
+        // Fades into the picture instead of covering it with a solid block.
+        int panel = p.panel & 0xffffff, base = p.base & 0xffffff;
+        controls.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{panel, (p.light ? 0xe6000000 : 0xd6000000) | panel, 0xfa000000 | base}));
         song.setTextColor(p.onBlack);
         diagnostics.setBackgroundColor(p.panel);
         diagnostics.setTextColor(p.text);

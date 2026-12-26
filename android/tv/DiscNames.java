@@ -26,9 +26,9 @@ final class DiscNames {
         Panel.showAt(a, "Episode and bonus names", rows, online(a) ? 1 : 0, i -> {
             if (i == 2) { token(a, changed); return; }
             if (i == 0) { settings(a).edit().putBoolean(ONLINE, false).apply(); changed.run(); return; }
-            Panel.show(a, "TVmaze, Cinemeta or GitHub receive the series or movie name printed on the disc. "
-                    + "Playlists, running times and files stay here.", new String[]{"Allow", "Cancel"}, choice -> {
-                if (choice != 0) return;
+            Ask.confirm(a, "Look up names online?",
+                "TVmaze, Cinemeta or GitHub may receive the disc title or series ID. "
+                + "With a token, TMDB also receives the series ID. Files, playlists and running times stay here.", "Allow", () -> {
                 settings(a).edit().putBoolean(ONLINE, true).apply();
                 changed.run();
             });

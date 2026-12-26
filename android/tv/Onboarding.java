@@ -7,7 +7,7 @@ import android.content.SharedPreferences;
 import java.util.*;
 import java.util.function.*;
 
-/** A few questions for a new installation. Every step can be skipped with Back. */
+/** A few questions for a new installation. Back revisits the previous step. */
 final class Onboarding {
     private static final class Step {
         final String title;
@@ -59,17 +59,22 @@ final class Onboarding {
     }
 
     private static void step(Activity a, List<Step> steps, int n, Runnable done) {
+        Runnable back = () -> {
+            if (n == 0) show(a, done);
+            else step(a, steps, n - 1, done);
+        };
         if (n == steps.size()) {
             Panel.show(a, "Ready", new String[]{"Close", "Choose audio and subtitle languages"}, i -> {
-                if (i == 1) TrackPreferences.show(a);
-                done.run();
-            });
+                if (i == 1) TrackPreferences.show(a, 0, () -> step(a, steps, n, done), done);
+                else done.run();
+            }).setOnCancelListener(d -> back.run());
             return;
         }
         Step s = steps.get(n);
         String[] labels = s.labels.clone();
         int now = s.current.getAsInt();
         labels[now] = "✓  " + labels[now];
-        Panel.showAt(a, s.title, labels, now, i -> { s.choose.accept(i); step(a, steps, n + 1, done); });
+        Panel.showAt(a, s.title, labels, now, i -> { s.choose.accept(i); step(a, steps, n + 1, done); })
+            .setOnCancelListener(d -> back.run());
     }
 }

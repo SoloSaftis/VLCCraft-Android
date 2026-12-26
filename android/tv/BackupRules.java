@@ -58,7 +58,8 @@ final class BackupRules {
         switch (file) {
             case "app":
                 switch (key) {
-                    case "resume": case "repeat": case "log_level": return range(v, 0, 2);
+                    case "accent": return range(v, 0, 0xffffff);
+                    case "theme": case "resume": case "repeat": case "log_level": return range(v, 0, 2);
                     case "after": return range(v, 0, 1);
                     case "hide": return range(v, 0, 30);
                     case "jump0": case "jump1": case "jump2": return range(v, 1, 600);
@@ -68,6 +69,7 @@ final class BackupRules {
                         return false;
                     case "preset": return v instanceof String && ((String) v).length() <= PlayerLayout.NAME_LIMIT;
                     case "presets": case "keys": return v instanceof String;
+                    case "waveform": case "subtitle_times": case "pause_each": case "dvd_film":
                     case "history": case "shuffle": case "next_video": case "stop_each": case "seek_preview":
                     case "remaining": case "messages": case "stats": case "hints": case "button_bar":
                     case "log_file": case "log_html": case "welcomed": return v instanceof Boolean;

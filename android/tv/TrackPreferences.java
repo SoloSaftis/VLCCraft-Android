@@ -71,13 +71,20 @@ final class TrackPreferences {
     }
 
     static AlertDialog show(Activity a) {
+        return show(a, 0, null, () -> {});
+    }
+
+    static AlertDialog show(Activity a, int row, Runnable back, Runnable done) {
         Locale locale = device(a);
         String[] rows = {"Audio   ·   " + label(preference(a, AUDIO), locale),
                          "Subtitles   ·   " + label(preference(a, SUBS), locale)};
-        return Panel.show(a, "Next VLC playback", rows, i -> choose(a, i == 1, locale));
+        AlertDialog dialog = Panel.showAt(a, "Next VLC playback", rows, row,
+                i -> choose(a, i == 1, locale, () -> show(a, i, back, done), done));
+        if (back != null) dialog.setOnCancelListener(d -> back.run());
+        return dialog;
     }
 
-    private static void choose(Activity a, boolean subtitles, Locale locale) {
+    private static void choose(Activity a, boolean subtitles, Locale locale, Runnable back, Runnable done) {
         String key = subtitles ? SUBS : AUDIO;
         String current = preference(a, key);
         LinkedHashSet<String> codes = new LinkedHashSet<>();
@@ -104,6 +111,9 @@ final class TrackPreferences {
                     + (name == null ? label(values[i], locale) : name);
         }
         Panel.show(a, subtitles ? "Subtitle language" : "Audio language", labels,
-                i -> settings(a).edit().putString(key, values[i]).apply());
+                i -> {
+                    settings(a).edit().putString(key, values[i]).apply();
+                    done.run();
+                }).setOnCancelListener(d -> back.run());
     }
 }

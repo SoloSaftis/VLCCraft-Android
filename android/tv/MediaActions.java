@@ -94,8 +94,8 @@ final class MediaActions {
                         .art(CustomArt.resolve(hub.activity, q.get(i).uri.toString(), null), q.get(i).music ? "♪" : "▶")
                         .menu(() -> Panel.show(hub.activity, q.get(at).title, new String[]{"Play from here", "Move earlier", "Move later", "Remove from queue"}, k -> {
                             if (k == 0) { hub.play(q, at); return; }
-                            if (k == 3) q.remove(at); else QueueOps.move(q, -1, at, at + (k == 1 ? -1 : 1));
-                            hub.reload();
+                            hub.reloadAt(k == 3 ? QueueOps.removeSelected(q, at)
+                                : QueueOps.move(q, at, at, at + (k == 1 ? -1 : 1)));
                         })));
                 }
                 if (q.isEmpty()) return;
@@ -120,10 +120,14 @@ final class MediaActions {
 
     /** During playback. The list is edited in place and the playing item stays current. */
     static void playing(Hub hub, List<Library.Entry> q, int index, QueueHost host) {
+        playing(hub, q, index, host, index + 1);
+    }
+
+    private static void playing(Hub hub, List<Library.Entry> q, int index, QueueHost host, int selected) {
         String[] rows = new String[q.size() + 1];
         rows[0] = "Queue actions…";
         for (int i = 0; i < q.size(); i++) rows[i+1] = (i == index ? "✓  " : "") + q.get(i).title;
-        host.dialog(Panel.showAt(hub.activity, "Queue   ·   " + (index + 1) + " / " + q.size(), rows, index + 1, i -> {
+        host.dialog(Panel.showAt(hub.activity, "Queue   ·   " + (index + 1) + " / " + q.size(), rows, selected, i -> {
             if (!host.editing(q, index)) return;
             if (i == 0) tools(hub, q, index, host);
             else row(hub, q, index, i - 1, host);
@@ -133,7 +137,7 @@ final class MediaActions {
     private static void row(Hub hub, List<Library.Entry> q, int index, int row, QueueHost host) {
         String[] names = row == index ? new String[]{"Move earlier", "Move later", "Move to the end"}
             : new String[]{"Play", "Play next", "Move earlier", "Move later", "Remove from queue"};
-        host.dialog(Panel.show(hub.activity, q.get(row).title, names, i -> {
+        AlertDialog dialog = Panel.show(hub.activity, q.get(row).title, names, i -> {
             if (!host.editing(q, index)) return;
             int next = index;
             switch (names[i]) {
@@ -146,7 +150,8 @@ final class MediaActions {
             }
             host.changed(next);
             playing(hub, q, next, host);
-        }));
+        });
+        parent(hub, q, index, host, row + 1, dialog);
     }
 
     private static void tools(Hub hub, List<Library.Entry> q, int index, QueueHost host) {
@@ -164,7 +169,14 @@ final class MediaActions {
         m.put("Save queue as playlist", () -> Playlists.choose(hub, new ArrayList<>(q)));
         m.put("Save queue to file", () -> Playlists.export(hub, "Queue", new ArrayList<>(q)));
         m.replaceAll((label, action) -> () -> { if (host.editing(q, index)) action.run(); });
-        host.dialog(menu(hub, "Queue actions", m));
+        parent(hub, q, index, host, 0, menu(hub, "Queue actions", m));
+    }
+
+    private static void parent(Hub hub, List<Library.Entry> q, int index, QueueHost host, int row, AlertDialog dialog) {
+        dialog.setOnCancelListener(d -> {
+            if (host.editing(q, index)) playing(hub, q, index, host, row);
+        });
+        host.dialog(dialog);
     }
 
     static Library.Entry entry(String uri, String title, boolean music) {

@@ -104,12 +104,10 @@ final class PlayerTools {
             int place = at;
             return () -> {
                 if (h.player() == null || h.queue().isEmpty() || h.queue().get(h.index()) != e) return;
-                if (place < 0 || found.size() < 2) { h.show("No other episodes found"); return; }
-                found.set(place, e);
-                h.queue().clear();
-                h.queue().addAll(found);
-                h.changed(place);
-                h.show(found.size() - 1 + (found.size() == 2 ? " episode added" : " episodes added"));
+                int added = place < 0 ? 0 : QueueOps.appendMissing(h.queue(), found, x -> x.uri);
+                if (added == 0) { h.show("No new episodes found"); return; }
+                h.changed(h.index());
+                h.show(added + (added == 1 ? " episode added" : " episodes added"));
             };
         });
     }

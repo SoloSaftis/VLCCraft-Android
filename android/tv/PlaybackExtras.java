@@ -42,6 +42,9 @@ final class PlaybackExtras {
     private long[] chapters = new long[0];
     private long chaptersAt;
     private boolean looking, moving, shapeKnown;
+    private View navigation;
+    private PictureConfig movingConfig;
+    boolean touchNavigation() { return navigation != null; }
     private int[] shape;
     private float zoom = 1, panX = .5f, panY = .5f;
 
@@ -191,6 +194,7 @@ final class PlaybackExtras {
     Runnable stop() {
         PictureEngine e = engine;
         engine = null;
+        removeNavigation();
         looking = moving = shapeKnown = cooled = false;
         plan = null;
         shape = null;
@@ -241,6 +245,7 @@ final class PlaybackExtras {
             Player p = host.player();
             if (p == null) return;
             if (e != null) {
+                if (moving) movingConfig = c;
                 e.gl.config(view(c));
                 if (c.pick("rotate") % 180 != 0 || c.pick("projection") > 0) host.fit();
             } else pendingStart = true;
@@ -284,6 +289,59 @@ final class PlaybackExtras {
         return v;
     }
 
+    private void navigate(boolean panorama) {
+        if (engine == null) return;
+        removeNavigation();
+        looking = panorama;
+        moving = !panorama;
+        if (moving) {
+            zoom = 1.5f;
+            movingConfig = PictureEngine.load(activity);
+            engine.gl.config(view(movingConfig));
+        }
+        if (TouchControls.enabled(activity)) {
+            navigation = TouchControls.navigation(activity,moving,this::drag,
+                    () -> resize(false,false),() -> resize(true,false),this::done);
+            host.root().addView(navigation,-1,-1);
+        } else host.show(looking ? "Arrows: look around   Back: done" : "Zoom 1.5×   OK: closer   Arrows: move   Back: done");
+    }
+
+    private void drag(float x, float y) {
+        PictureEngine e = engine;
+        if (e == null) return;
+        if (looking) e.gl.look(x * 2, -y * 2);
+        else if (moving) {
+            panX += x / zoom;
+            panY += y / zoom;
+            e.gl.config(view(movingConfig));
+        }
+    }
+
+    private void resize(boolean closer, boolean cycle) {
+        if (!moving || engine == null) return;
+        zoom = PictureConfig.zoomStep(zoom,closer,cycle);
+        engine.gl.config(view(movingConfig));
+        host.show(String.format(Locale.ROOT, "Zoom %.1f×", zoom));
+    }
+
+    private void removeNavigation() {
+        View old = navigation;
+        if (old != null) {
+            old.setVisibility(View.GONE);
+            // Playback can stop while Android walks through the views. Removing one then crashes.
+            old.post(() -> { if (old.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) old.getParent()).removeView(old); });
+        }
+        navigation = null;
+        movingConfig = null;
+    }
+
+    private void done() {
+        removeNavigation();
+        if (moving && engine != null) { zoom = 1; engine.gl.config(PictureEngine.load(activity)); }
+        looking = moving = false;
+        host.show("");
+    }
+
     /** Remote keys while looking around a 360° video or moving a zoomed picture. */
     boolean key(KeyEvent event) {
         PictureEngine e = engine;
@@ -294,18 +352,9 @@ final class PlaybackExtras {
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER, back = k == KeyEvent.KEYCODE_BACK;
         if (x == 0 && y == 0 && !ok && !back) return false;
         if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
-        if (back) {
-            if (moving) { zoom = 1; e.gl.config(PictureEngine.load(activity)); }
-            looking = moving = false;
-            host.show("");
-        } else if (looking) {
-            if (!ok) e.gl.look(x * .12f, -y * .12f);
-        } else {
-            if (ok) zoom = zoom >= 4 ? 1.5f : zoom + .5f;
-            panX += x * .06f / zoom; panY += y * .06f / zoom;
-            e.gl.config(view(PictureEngine.load(activity)));
-            host.show(String.format(Locale.ROOT, "Zoom %.1f×   OK: closer   Arrows: move   Back: done", zoom));
-        }
+        if (back) done();
+        else if (!ok) drag(x * .06f,y * .06f);
+        else if (moving) resize(true,true);
         return true;
     }
 
@@ -328,10 +377,10 @@ final class PlaybackExtras {
         PictureConfig c = PictureEngine.load(activity);
         menu.put("Picture and upscaling   " + PictureMenu.summary(c), this::pictureMenu);
         if (engine != null) {
-            if (c.pick("projection") > 0) menu.put("Look around", () -> { looking = true; host.show("Arrows: look around   Back: done"); });
-            else menu.put("Zoom and move", () -> { moving = true; zoom = 1.5f; engine.gl.config(view(c)); host.show("Zoom 1.5×   OK: closer   Arrows: move   Back: done"); });
+            if (c.pick("projection") > 0) menu.put("Look around", () -> navigate(true));
+            else menu.put("Zoom and move", () -> navigate(false));
         }
-        if (pipAvailable()) menu.put("Picture-in-picture", this::enterPip);
+        if (pipAvailable()) menu.put(PlayerLayout.PIP, this::enterPip);
         if (!vlc) return;
         menu.put("Previous frame", () -> PlayerExtras.previousFrame(p));
         String[] videos = PlayerExtras.videoTracks(p);

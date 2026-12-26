@@ -70,7 +70,7 @@ final class DolbyPlayback implements AutoCloseable {
     }
 
     private static void resize(Player.Layout listener, int w, int h) {
-        if (listener != null && w > 0 && h > 0) listener.resize(w, h, w, h, 1, 1);
+        if (listener != null && w > 0 && h > 0) listener.resize(w, h, w, h, 0, 0);
     }
 
     private void readRate() {

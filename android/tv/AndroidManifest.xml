@@ -1,8 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.solosaftis.vlccraft" android:versionCode="1" android:versionName="0.1-dev">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.solosaftis.vlccraft" android:versionCode="2" android:versionName="0.1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
-    <!-- Off until the user allows it. Only for choosing a local disc key database. -->
+    <!-- Off until the user allows it. For subtitles, playlists, disc images and a key file you choose. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
@@ -25,14 +25,14 @@
         </intent>
         <intent><action android:name="android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"/><data android:scheme="package"/></intent>
     </queries>
-    <application android:label="VLCCraft" android:icon="@drawable/tiger" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="true"
+    <application android:debuggable="false" android:label="VLCCraft" android:icon="@drawable/tiger" android:banner="@drawable/banner" android:allowBackup="false" android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name=".DvdActivity" android:exported="false"
             android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".DiscActivity" android:exported="false"
             android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden"/>
         <service android:name=".MusicService" android:exported="false" android:foregroundServiceType="mediaPlayback"/>
-        <activity android:name=".TV" android:exported="true" android:resizeableActivity="true"
+        <activity android:name=".TV" android:exported="true" android:launchMode="singleTop" android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
             <intent-filter>

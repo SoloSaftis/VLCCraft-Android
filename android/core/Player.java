@@ -30,7 +30,8 @@ public final class Player implements AutoCloseable {
     private final Layout listener;
     private final int width, height;
     public interface Layout {
-        void resize(int width, int height, int visibleWidth, int visibleHeight, int sarNum, int sarDen);
+        // Android passes the display and placed rectangle, already corrected for sample aspect.
+        void resize(int width, int height, int placedWidth, int placedHeight, int x, int y);
     }
 
     public Player(int fd, Surface video, Surface subtitles, Layout listener, int disc, int width, int height, String folder, boolean software, boolean gpu, String[] effects, boolean network) throws IOException {
@@ -74,8 +75,8 @@ public final class Player implements AutoCloseable {
         return listener == null ? 1 : (1 | 2 | 4);
     }
     public void unregisterNative() {}
-    public void setVideoLayout(int w, int h, int vw, int vh, int num, int den) {
-        if (listener != null) listener.resize(w, h, vw, vh, num, den);
+    public void setVideoLayout(int w, int h, int vw, int vh, int x, int y) {
+        if (listener != null) listener.resize(w, h, vw, vh, x, y);
     }
     private native void nativeOnMouseEvent(long window, int action, int button, int x, int y);
     private native void nativeOnWindowSize(long window, int width, int height);

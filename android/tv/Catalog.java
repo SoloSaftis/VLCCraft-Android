@@ -161,7 +161,7 @@ final class Catalog {
                 if (!MediaIndex.allowed(hub.activity, false) || !MediaIndex.allowed(hub.activity, true)) access(this, !MediaIndex.allowed(hub.activity, true));
                 List<Row> resume = continuing(all);
                 for (Row r : resume.subList(0, Math.min(5, resume.size()))) { r.section = "Continue watching"; rows.add(r); }
-                if (resume.size() > 5) add("More to continue", count(resume.size(), "file", "files"), "…", Catalog.this::continueAll, "Continue watching");
+                if (!resume.isEmpty()) add("View all", count(resume.size(), "file", "files"), "…", Catalog.this::continueAll, "Continue watching");
                 Set<String> shows = new TreeSet<>(String.CASE_INSENSITIVE_ORDER), artists = new HashSet<>(), albums = new HashSet<>(), genres = new HashSet<>(), folders = new HashSet<>();
                 for (MediaIndex.Item i : all.videos) { if (i.series != null) shows.add(i.series); folders.add(i.folder); }
                 for (MediaIndex.Item i : all.songs) { artists.add(artist(i)); albums.add(i.albumId + i.album); if (!i.genre.isEmpty()) genres.add(i.genre); folders.add(i.folder); }

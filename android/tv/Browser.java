@@ -235,7 +235,9 @@ final class Browser {
 
     private void local(File folder) {
         if (mode == Mode.PLAY && (new File(folder, "VIDEO_TS").isDirectory() || new File(folder, "BDMV").isDirectory()) && hub.host.disc(folder)) return;
-        hub.open(new Screen(folder.getName()) {
+        // The shared storage folder itself is called 0.
+        String name = folder.equals(Environment.getExternalStorageDirectory()) ? "Device storage" : folder.getName();
+        hub.open(new Screen(name) {
             { empty = "No matching files in this folder. Android can hide other file types until all files access is allowed."; }
             @Override void load() throws IOException {
                 File[] all = folder.listFiles();
@@ -247,7 +249,7 @@ final class Browser {
                     if (f.isDirectory()) folders.add(f);
                     else if (wanted(f.getName())) { media.add(f); bytes += f.length(); }
                 }
-                int order = order(this);
+                int order = order(this, true);
                 Comparator<File> by = Comparator.comparing(File::getName, NATURAL);
                 folders.sort(by);
                 media.sort(order == 1 ? by.reversed() : order == 2 ? Comparator.comparingLong(f -> -f.lastModified()) : order == 3 ? Comparator.comparingLong(f -> -f.length()) : by);
@@ -294,14 +296,14 @@ final class Browser {
         return (a.length() - i) - (b.length() - j);
     };
 
-    private int order(Screen s) {
-        String[] names = {"Name A-Z", "Name Z-A", "Newest first", "Largest first"};
-        int now = Math.min(3, Math.max(0, hub.prefs().getInt("sort:files", 0)));
-        s.tools.add(new Screen.Tool("Sort   ·   " + names[now], false, () -> {
-            names[now] = "✓  " + names[now];
-            Panel.show(hub.activity, "Sort options", names, i -> { hub.prefs().edit().putInt("sort:files", i).apply(); hub.reloadTop(); });
-        }));
-        return now;
+    private int order(Screen s, boolean dates) {
+        FolderOrder order = new FolderOrder(dates, hub.prefs().getInt("sort:files", 0));
+        s.tools.add(new Screen.Tool("Sort   ·   " + order.label(), false, () ->
+            Panel.showAt(hub.activity, "Sort options", order.labels(), order.selected, i -> {
+                hub.prefs().edit().putInt("sort:files", order.value(i)).apply();
+                hub.reloadTop();
+            })));
+        return order.value(order.selected);
     }
     private boolean special(String name) { return PlaylistFiles.supported(name) || name.toLowerCase(Locale.ROOT).endsWith(".iso"); }
     private static String symbol(String name) {
@@ -356,7 +358,7 @@ final class Browser {
                         if (wanted(file) || (upnp && (mode == Mode.PLAY || mode == Mode.ADD))) media.add(i);
                     }
                 }
-                int order = order(this);
+                int order = order(this, false);
                 Comparator<Media.Item> by = Comparator.comparing(i -> i.name, NATURAL);
                 if (!mrl.startsWith("upnp")) folders.sort(by);
                 if (!mrl.startsWith("upnp") || order > 0)

@@ -14,7 +14,7 @@ case $abi in
     *) echo "Unknown ABI $abi" >&2; exit 2 ;;
 esac
 git_dir=.work/libaacs.git
-if [[ ! -d $git_dir ]]; then
+if [[ ! -d $git_dir && ! -d .work/libaacs-source ]]; then
     git init -q --bare "$git_dir"
     git -C "$git_dir" fetch -q --depth=1 https://code.videolan.org/videolan/libaacs.git "$pin"
 fi
@@ -22,7 +22,12 @@ out=.work/aacs/$abi
 rm -rf "$out"
 mkdir -p "$out/src" "$out/gen"
 cp aacs/aacs-config.h "$out/gen/config.h"
-git -C "$git_dir" archive "$pin" | tar -x -C "$out/src"
+if [[ -d .work/libaacs-source ]]; then
+    test "$(cat .work/libaacs-source/.source-revision)" = "$pin"
+    cp -R .work/libaacs-source/. "$out/src/"
+else
+    git -C "$git_dir" archive "$pin" | tar -x -C "$out/src"
+fi
 patch -s -d "$out/src" -p1 < aacs/drive.patch
 src=$out/src/src
 sed -e 's/@AACS_VERSION_MAJOR@/0/' -e 's/@AACS_VERSION_MINOR@/13/' -e 's/@AACS_VERSION_MICRO@/0/' \
@@ -39,7 +44,7 @@ root=$PWD
     "$src"/file/{file,filesystem,keydbcfg,dirs_android,file_posix,mmc_device_linux,path}.c \
     "$src"/util/{logging,strutl}.c "$out"/gen/*.c \
     -L"../contrib/$tuple/lib" -lgcrypt -lgpg-error -llog \
-    -Wl,-soname,libaacs.so.0 -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,defs -Wl,-z,max-page-size=16384 \
+    -Wl,-Map,"$out/aacs.map" -Wl,-soname,libaacs.so.0 -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,defs -Wl,-z,max-page-size=16384 \
     -o "$out/libaacs.so"
 "$bin/llvm-strip" --strip-unneeded "$out/libaacs.so"
 (cd .. && python3 android/redact-build-root.py "android/$out/libaacs.so")

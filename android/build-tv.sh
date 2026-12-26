@@ -46,7 +46,7 @@ tmp=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/classes" "$tmp/res/drawable-nodpi" "$tmp/res/drawable-xhdpi" "$tmp/assets"
 cp ../share/icons/256x256/vlccraft.png "$tmp/res/drawable-nodpi/tiger.png"
-cp ../COPYING ../COPYING.LIB ../CREDITS.md "$tmp/assets/"
+cp ../COPYING ../COPYING.GPLv3 ../COPYING.LIB ../CREDITS.md "$tmp/assets/"
 python3 picture-weights.py "$tmp/assets/liveaction"
 mv "$tmp/assets/liveaction/picture-NOTICE.txt" "$tmp/assets/"
 # libssh2 in the engine carries its own OpenSSL libcrypto.
@@ -55,10 +55,13 @@ cp ../contrib/src/openssl/LICENSE.txt "$tmp/assets/openssl-LICENSE.txt"
 cp ../modules/access/bluray-episodes/src/{movie_extras.tsv,movie_index.tsv,TheDiscDb.LICENSE} "$tmp/assets/"
 cp ".work/aacs/${abis[0]}/libaacs-LICENSE.txt" "$tmp/assets/"
 if [[ ${VLCCRAFT_OBJECTS:-0} == 1 ]]; then
-    for abi in "${abis[@]}"; do ./build-objects.sh "$abi"; done
+    if [[ ${2:-} != --package-only ]]; then
+        for abi in "${abis[@]}"; do ./build-objects.sh "$abi"; done
+    fi
     cp .work/oadec/LICENSE "$tmp/assets/oadec-LICENSE.txt"
     cp ".work/objects/${abis[0]}/oadec-NOTICE.txt" "$tmp/assets/"
 fi
+python3 -B notices.py "$tmp/assets" "${abis[@]}" > "$tmp/assets/THIRD-PARTY-NOTICES.txt"
 java -Djava.awt.headless=true tv/Banner.java "$tmp/res/drawable-nodpi/tiger.png" "$tmp/res/drawable-xhdpi/banner.png"
 aapt2 compile --dir "$tmp/res" -o "$tmp/res.zip"
 aapt2 link -I "$platform" --manifest tv/AndroidManifest.xml -A "$tmp/assets" --java "$tmp" -o "$tmp/base.apk" "$tmp/res.zip"
@@ -92,11 +95,11 @@ with ZipFile(root/'player.apk','a',compression=ZIP_DEFLATED) as z:
                     sys.exit('SDK library collision: ' + library.name)
                 libs[library.name] = library
     for name, library in libs.items():
-        if sys.argv[3]:
-            header = library.read_bytes()[:20]
-            expected = {'armeabi-v7a': (1,40), 'arm64-v8a': (2,183), 'x86_64': (2,62)}
-            if header[:4] != b'\x7fELF' or (header[4], int.from_bytes(header[18:20], 'little')) != expected[abi]:
-                sys.exit('Wrong SDK build architecture for ' + name)
+        with library.open("rb") as stream:
+            header = stream.read(20)
+        expected = {'armeabi-v7a': (1,40), 'arm64-v8a': (2,183), 'x86_64': (2,62)}
+        if header[:4] != b'\x7fELF' or (header[4], int.from_bytes(header[18:20], 'little')) != expected[abi]:
+            sys.exit('Wrong native architecture for ' + name)
         if abi == 'arm64-v8a':
             headers = subprocess.check_output(['readelf','-lW',library],text=True)
             if min(int(l.split()[-1],16) for l in headers.splitlines() if l.strip().startswith('LOAD ')) < 16384:
@@ -104,9 +107,18 @@ with ZipFile(root/'player.apk','a',compression=ZIP_DEFLATED) as z:
         z.write(library, f'lib/{abi}/{name}')
 with ZipFile(root/'player.apk') as z:
     for item in z.namelist():
-        if os.fsencode(Path.home()) + b'/' in z.read(item):
-            sys.exit('Build path found in ' + item)
+        prefix = os.fsencode(Path.home()) + b'/'
+        with z.open(item) as stream:
+            carry = b''
+            while data := stream.read(1024 * 1024):
+                if prefix in carry + data:
+                    sys.exit('Build path found in ' + item)
+                carry = data[-len(prefix):]
 PY
     zipalign -f -P 16 4 "$tmp/player.apk" "$tmp/aligned.apk"
-    ./sign-test.sh "$tmp/aligned.apk" "$out/VLCCraft-$abi.apk"
+    if [[ -n ${VLCCRAFT_UNSIGNED_DIR:-} ]]; then
+        cp "$tmp/aligned.apk" "$VLCCRAFT_UNSIGNED_DIR/$abi.apk"
+    else
+        ./sign-test.sh "$tmp/aligned.apk" "$out/VLCCraft-$abi.apk"
+    fi
 done

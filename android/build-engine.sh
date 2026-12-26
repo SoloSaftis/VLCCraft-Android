@@ -6,17 +6,23 @@ work="$PWD/android/.work"
 mkdir -p "$work"
 export JAVA_HOME="${JAVA_HOME:-$work/jdk}"
 export PATH="$JAVA_HOME/bin:$PWD/extras/tools/build/bin:$PATH"
-export MAKEFLAGS="-j${JOBS:-8}"
+# VLC stores who built it and on which computer. Keep personal names out of the app.
+export VLC_COMPILE_BY=vlccraft VLC_COMPILE_HOST=localhost
+export MAKEFLAGS="-j${JOBS:-5}"
 export ANDROID_NDK="${ANDROID_NDK:-$work/sdk/ndk/28.2.13676358}"
 pin=a8d53a9151d7e4a9a5dfd0a5eb1cd92669afdc21
 jni="$work/libvlcjni"
-if [[ ! -d $jni/.git ]]; then
-    git init -q "$jni"
-    git -C "$jni" fetch --depth=1 https://code.videolan.org/videolan/libvlcjni.git "$pin"
-    git -C "$jni" checkout -q --detach "$pin"
+if [[ -f $jni/.source-revision ]]; then
+    test "$(cat "$jni/.source-revision")" = "$pin"
+else
+    if [[ ! -d $jni/.git ]]; then
+        git init -q "$jni"
+        git -C "$jni" fetch --depth=1 https://code.videolan.org/videolan/libvlcjni.git "$pin"
+        git -C "$jni" checkout -q --detach "$pin"
+    fi
+    test "$(git -C "$jni" rev-parse HEAD)" = "$pin"
+    git -C "$jni" diff --exit-code HEAD -- buildsystem libvlc/jni
 fi
-test "$(git -C "$jni" rev-parse HEAD)" = "$pin"
-git -C "$jni" diff --exit-code HEAD -- buildsystem libvlc/jni
 test -f src/libvlc.h
 [[ ! -f android/inventory.py ]] || python3 android/inventory.py --check
 if [[ ${1:-} == --host ]]; then
@@ -35,6 +41,7 @@ builder="$jni/buildsystem/craft-build.sh"
 # Keep the VLC PCM visualizer in Android's static plugin list.
 sed -e '/^    visual$/d' -e 's/ls \*.pc  |/ls *.pc | grep -vx protobuf.pc |/' \
     -e 's/find $1 -name .[$]2./find "$1" -name "$2"/' \
+    -e 's/APP_STL="\$VLC_APP_STL"/APP_LDFLAGS="$APP_LDFLAGS" APP_STL="$VLC_APP_STL"/' \
     "$jni/buildsystem/build-libvlc.sh" >"$builder"
 abis=(arm64-v8a armeabi-v7a)
 case ${1:-} in
@@ -44,6 +51,7 @@ esac
 for abi in "${abis[@]}"; do
     # Running from the fork root forces the upstream helper to use this VLC tree.
     android/stage-dvd.sh "$abi"
+    export APP_LDFLAGS="-Wl,-Map,$work/engine-$abi.map"
     bash "$builder" -a "$abi" --release --license g
     lib="$jni/libvlc/jni/libs/$abi/libvlc.so"
     test -s "$lib"

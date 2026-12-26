@@ -923,7 +923,9 @@ spu_SelectSubpictures(spu_t *spu, vlc_tick_t system_now,
                 continue;
 
             vlc_tick_t *date_ptr  = current->b_subtitle ? &ephemer_subtitle_date  : &ephemer_osd_date;
-            if (current->i_start >= *date_ptr) {
+            /* Compare converted dates only: i_start still has the date from
+             * when the subpicture was queued, before a pause moved the clock */
+            if (render_entry->start >= *date_ptr) {
                 *date_ptr = render_entry->start;
                 if (current->i_order > selected_max_order)
                     selected_max_order = current->i_order;

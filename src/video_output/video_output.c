@@ -1781,7 +1781,9 @@ static bool UpdateCurrentPicture(vout_thread_sys_t *sys,
 
     if (sys->displayed.current == NULL)
     {
-        sys->displayed.current = PreparePicture(sys, true, false);
+        /* A seek while paused gives one picture only. The clock does not run,
+         * so it can look late: dropping it would leave the old picture. */
+        sys->displayed.current = PreparePicture(sys, true, sys->pause.is_on);
         return sys->displayed.current != NULL;
     }
 
@@ -1853,8 +1855,10 @@ static vlc_tick_t DisplayPicture(vout_thread_sys_t *vout)
     {
         // next frame will still need some waiting before display, we don't need
         // to render now
-        // display forced picture immediately
-        bool render_now = sys->displayed.current->b_force;
+        // display forced picture immediately, and the first one after a flush
+        // while paused: its date will not come before playback resumes
+        bool render_now = sys->displayed.current->b_force
+                       || sys->pause.is_on;
 
         RenderPicture(vout, render_now ? RENDER_PICTURE_FORCED
                                        : RENDER_PICTURE_NORMAL);

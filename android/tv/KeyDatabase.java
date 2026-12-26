@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package io.github.solosaftis.vlccraft;
 
+import io.github.solosaftis.vlccraft.KeyFile.Result;
+import static io.github.solosaftis.vlccraft.KeyFile.MAX_DATA;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
@@ -14,10 +16,8 @@ import java.util.zip.*;
  * modules/gui/qt/util/keydb_update.hpp. No network and no Android classes.
  */
 final class KeyDatabase {
-    enum Result { INSTALLED, CURRENT, INVALID, FILE_SYSTEM }
-
-    static final long MAX_ARCHIVE = 64L << 20, MAX_DATA = 256L << 20;
-    static final int MAX_LINE = 256 * 1024, MIN_ROWS = 1000;
+    static final long MAX_ARCHIVE = 64L << 20;
+    static final int MIN_ROWS = 1000;
     static final String HOST = "fvonline-db.bplaced.net";
     static final String[] CODES = "eng nor cat dan nld fin fra deu ita jpn kor por spa swe ces rus".split(" ");
     static final String[] LANGUAGES = {"English", "Norwegian", "Catalan", "Danish", "Dutch", "Finnish",
@@ -40,8 +40,6 @@ final class KeyDatabase {
             ? "https://" + HOST + "/export/keydb_" + language + ".zip" : null;
     }
 
-    static File target(File root, String language) { return new File(new File(root, language), "KEYDB.cfg"); }
-
     private static final Pattern STAMP = Pattern.compile("^;[^\\r\\n]*keydb\\.cfg file created on [^,\\r\\n]+, "
         + "(\\d\\d)-(\\w{3})-(\\d\\d) (\\d\\d):(\\d\\d):(\\d\\d) UTC\\s*$",
         Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
@@ -61,23 +59,19 @@ final class KeyDatabase {
     }
 
     /** Checks database text as it arrives, without holding all of it in memory. */
-    static final class Scanner {
+    static final class Scanner extends KeyFile.Scanner {
         private static final int LEADING = 0, ZERO = 1, DIGITS = 2, EQUALS = 3, DONE = 4;
         private final ByteArrayOutputStream header = new ByteArrayOutputStream(2048);
-        private long size, rows;
-        private int line, digits, state = LEADING;
-        private boolean failed;
+        private long rows;
+        private int digits, state = LEADING;
 
         private static boolean space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
-        boolean feed(byte[] data, int count) {
-            if (failed) return false;
+        @Override boolean feed(byte[] data, int count) {
+            if (!super.feed(data, count)) return false;
             if (header.size() < 2048) header.write(data, 0, Math.min(count, 2048 - header.size()));
-            size += count;
-            if (size > MAX_DATA) { failed = true; return false; }
             for (int i = 0; i < count; i++) {
                 int c = data[i];
-                if (c == 0 || ++line > MAX_LINE) { failed = true; return false; }
                 // A key row is "0x", forty hexadecimal digits, optional white space and "=".
                 switch (state) {
                     case LEADING: if (!space(c)) state = c == '0' ? ZERO : DONE; break;
@@ -92,14 +86,13 @@ final class KeyDatabase {
                         break;
                     default:
                 }
-                if (c == '\n') { line = 0; digits = 0; state = LEADING; }
+                if (c == '\n') { digits = 0; state = LEADING; }
             }
             return true;
         }
 
         Info finish() {
-            Instant created = failed ? null
-                : stamp(new String(header.toByteArray(), StandardCharsets.ISO_8859_1));
+            Instant created = stamp(new String(header.toByteArray(), StandardCharsets.ISO_8859_1));
             return created == null || rows < MIN_ROWS ? null : new Info(created, rows);
         }
     }
@@ -231,30 +224,6 @@ final class KeyDatabase {
             return Result.INSTALLED;
         } catch (Damaged e) {
             return Result.INVALID;
-        } catch (IOException e) {
-            return Result.FILE_SYSTEM;
-        } finally { next.delete(); }
-    }
-
-    /** Copies a file the user picked. Like the desktop, any readable text is accepted. */
-    static Result importFile(InputStream in, File target) {
-        File folder = target.getParentFile();
-        if (!folder.isDirectory() && !folder.mkdirs()) return Result.FILE_SYSTEM;
-        File next = new File(folder, "KEYDB.next");
-        try {
-            Scanner scanner = new Scanner();
-            try (FileOutputStream out = new FileOutputStream(next)) {
-                byte[] block = new byte[256 * 1024];
-                for (int n; (n = in.read(block)) >= 0; ) {
-                    if (!scanner.feed(block, n)) return Result.INVALID;
-                    out.write(block, 0, n);
-                }
-                out.getFD().sync();
-            }
-            if (scanner.size == 0) return Result.INVALID;
-            Files.move(next.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING);
-            return Result.INSTALLED;
         } catch (IOException e) {
             return Result.FILE_SYSTEM;
         } finally { next.delete(); }

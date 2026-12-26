@@ -29,6 +29,58 @@ final class FrameCapture {
     private static final AtomicBoolean BUSY = new AtomicBoolean();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
+    // Fine enough that the line kept at each edge stays invisible.
+    private static final int PROBE_W = 960, PROBE_H = 540;
+
+    /** Read the buffer before SurfaceView scaling. Never save a probe. */
+    static void probe(Activity activity, SurfaceView video, Executor worker, double width, double height,
+                      java.util.function.BiConsumer<Integer,BlackBars> done) {
+        if ((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+            done.accept(PixelCopy.ERROR_SOURCE_INVALID,null);
+            return;
+        }
+        android.view.Surface surface = video.getHolder().getSurface();
+        worker.execute(() -> {
+            Bitmap frame = null;
+            try {
+                frame = Bitmap.createBitmap(PROBE_W,PROBE_H,Bitmap.Config.ARGB_8888);
+                Bitmap target = frame;
+                PixelCopy.request(surface,target,status -> {
+                    if (status != PixelCopy.SUCCESS) {
+                        target.recycle();
+                        done.accept(status,null);
+                        return;
+                    }
+                    try {
+                        worker.execute(() -> {
+                            BlackBars measured = measure(target,width,height);
+                            MAIN.post(() -> done.accept(PixelCopy.SUCCESS,measured));
+                        });
+                    } catch (java.util.concurrent.RejectedExecutionException closed) { target.recycle(); }
+                },MAIN);
+            } catch (RuntimeException | OutOfMemoryError error) {
+                if (frame != null) frame.recycle();
+                MAIN.post(() -> done.accept(PixelCopy.ERROR_SOURCE_INVALID,null));
+            }
+        });
+    }
+
+    private static BlackBars measure(Bitmap frame, double width, double height) {
+        try {
+            int[] pixels = new int[PROBE_W * PROBE_H];
+            frame.getPixels(pixels,0,PROBE_W,0,0,PROBE_W,PROBE_H);
+            BlackBars result = BlackBars.measure(pixels,PROBE_W,PROBE_H,width,height);
+            int peak = 0;
+            for (int p : pixels) peak = Math.max(peak,Math.max(p & 255,Math.max(p >> 8 & 255,p >> 16 & 255)));
+            android.util.Log.i("CraftBars","peak " + peak + (result == null ? "  too dark" : "  keeps " + result.width + " × " + result.height));
+            return result;
+        } catch (RuntimeException | OutOfMemoryError error) {
+            return null;
+        } finally {
+            frame.recycle();
+        }
+    }
+
     static void save(Activity activity, SurfaceView video, Executor worker) {
         Context app = activity.getApplicationContext();
         if ((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) {

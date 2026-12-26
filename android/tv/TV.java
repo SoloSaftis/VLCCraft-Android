@@ -31,7 +31,11 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     private final SeekPreview preview = new SeekPreview();
     private final Receiver receiver = new Receiver();
     private MusicSurface scenes;
-    private int sourceWidth, sourceHeight;
+    private int sourceWidth, sourceHeight, fitTitle = -1, fitVersion;
+    private double drawnWidth, drawnHeight;
+    private boolean fitReady, probing;
+    private long nextProbe;
+    private int probeFailures;
     private SurfaceView video, subs;
     private TextView overlay, instructions, badge;
     private LinearLayout controls;
@@ -45,7 +49,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     private AudioFocusRequest focus;
     private Uri pending;
     private int source;
-    private boolean advanced, selectFeature;
+    private boolean advanced, selectFeature, dvdFeature;
     private Player player;
     private boolean active, opening, paused, visible;
     private boolean browsing;
@@ -110,7 +114,9 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     private volatile int generation;
     private boolean pictureFallback;
     private long hideAt, queuedMs = -1;
-    private boolean closing;
+    private boolean closing, cancelBack;
+    private long returnMs = -1;
+    private boolean returningVideo;
     private String notice = "";
 
     // Library, network and tool pages live in Hub. See Hub.java and PlayerTools.java.
@@ -258,6 +264,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         EngineOptions.upgrade(this);
         MessagesPage.apply(this);
         Uri input = getIntent().getData();
+        repeat = app().repeat();
         if (Intent.ACTION_VIEW.equals(getIntent().getAction()) && input != null &&
                 (PROBE_PACKAGE + ".disc").equals(input.getAuthority())) play(input);
         else {
@@ -455,6 +462,12 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             return;
         }
         if (request == 14) { mounted(null); return; }
+        if (request == Hub.WRITE_METADATA) {
+            Runnable done = hub.metadataResult;
+            hub.metadataResult = null;
+            if (done != null) done.run();
+            return;
+        }
         if (request == Hub.ACCESS) { MediaIndex.invalidate(); hub.reload(); return; }
         if (request != 11 && request != 13) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) browse(request == 13);
@@ -635,30 +648,25 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             disc.cancel();
             discBack = null;
             rawFolder = null;
+            if (hub.returning()) { home(""); return; }
             if (disc.usb) { mounted(null); return; }
             File shown = mountedFolders.peek();
             if (shown != null && disc.folder != null && shown.equals(new File(disc.folder))) mountedFolders.pop();
             if (shown == null) home("");
             else mounted(mountedFolders.peek());
         };
-        DiscPage.show(this,root,disc,message,discHost,extra,() -> id == generation && !isDestroyed(),d -> options = d);
+        DiscPage.show(this,root,disc,message,discHost,extra,discBack,() -> id == generation && !isDestroyed(),d -> options = d);
     }
 
     private void startDisc(DiscSession next) {
         Disc disc = next.disc;
         if (disc.usb && virtualDisc == null) return;
         if (player != null) {
-            // Release VLC on the worker before replacing its surfaces.
             if (closing) return;
-            closing = true;
-            stop();
-            int id = generation;
-            worker.execute(() -> main.post(() -> {
-                closing = false;
-                if (isDestroyed() || generation != id) return;
+            replacePlayer(() -> {
                 if (visible) startDisc(next);
                 else { discPlay = null; home(""); }
-            }));
+            });
             return;
         }
         disc.cancel();
@@ -668,6 +676,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         play(disc.uri, disc.info.bluray ? Player.BLURAY : Player.DVD, false);
         if (disc.folder == null) mountedPath = null;
         discPlay = next;
+        fit.discMenu(true);
     }
 
     private boolean discChapter(int delta) {
@@ -724,12 +733,34 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         else mounted(null);
     }
 
+    private void browserBack() {
+        if (discBack != null) discBack.run();
+        else if (virtualScreen) { virtualScreen = false; mounted(null); }
+        else if (mountedBrowser && !mountedFolders.isEmpty()) {
+            File left = mountedFolders.pop();
+            if (left.equals(rawFolder)) { rawFolder = null; mountedFolders.push(left); }
+            if (mountedFolders.isEmpty() && hub.returning()) home("");
+            else mounted(mountedFolders.peek());
+        } else home("");
+    }
+
+    private void mountedContent(View content, int id) {
+        if (!TouchControls.enabled(this)) { root.addView(content); return; }
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout header = new LinearLayout(this);
+        Library.addBack(header, () -> { if (id == generation) browserBack(); });
+        page.addView(header, -1, dp(48));
+        page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(page);
+    }
+
     private void mounted(File folder) {
         mountedBrowser = browsing = true;
         VirtualDisc connected = virtualDisc;
         int id = ++generation;
         root.removeAllViews();
-        root.addView(text("    Reading mounted media…", 18, Color.WHITE));
+        mountedContent(text("    Reading mounted media…", 18, Color.WHITE), id);
         worker.execute(() -> {
             ArrayList<String> labels = new ArrayList<>();
             ArrayList<Runnable> actions = new ArrayList<>();
@@ -817,12 +848,25 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                     return;
                 }
                 root.removeAllViews();
+                LinearLayout page = new LinearLayout(this);
+                page.setOrientation(LinearLayout.VERTICAL);
+                page.setPadding(dp(42),dp(22),dp(42),dp(12));
+                TextView heading = text(folder == null ? "Mounted folders and discs" : folder.getName(),25,Color.WHITE);
+                heading.setTypeface(Typeface.DEFAULT_BOLD);
+                heading.setSingleLine();
+                heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                page.addView(heading,-1,dp(46));
+                if (folder == null && labels.size() == 1 && connected == null) {
+                    TextView note = text("No USB storage or disc folder is mounted. A disc drive opens with the row below.",16,Color.WHITE);
+                    note.setPadding(0,0,0,dp(12));
+                    page.addView(note,-1,-2);
+                }
                 ListView list = new ListView(this);
-                list.setPadding(dp(42),dp(28),dp(42),dp(28));
                 list.setSelector(Theme.focus(dp(2)));
                 list.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels));
                 list.setOnItemClickListener((parent,view,index,row) -> actions.get(index).run());
-                root.addView(list);
+                page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+                mountedContent(page,id);
                 list.requestFocus();
             });
         });
@@ -850,7 +894,11 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
 
     private void startQueue(List<Library.Entry> entries, int pos) {
         Disc disc = Disc.local(this,entries.get(pos).uri);
-        if (disc != null) { openDisc(disc,""); return; }
+        if (disc != null) {
+            if (hub.showing()) hub.hide(true);
+            openDisc(disc,"");
+            return;
+        }
         queue = new ArrayList<>(entries);
         index = pos;
         if (app().shuffle() && queue.size() > 1) {
@@ -861,22 +909,48 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         play(current().uri, Player.FILE, false);
     }
 
+    private boolean replay(int mode, long at) {
+        if (discPlay != null) {
+            DiscSession next = discPlay.repeat(mode,at);
+            if (next == null) return false;
+            startDisc(next);
+            return true;
+        }
+        Uri uri = pending;
+        int kind = source;
+        String path = mountedPath;
+        boolean feature = dvdFeature;
+        replacePlayer(() -> {
+            if (!visible) { home(""); return; }
+            play(uri,kind,feature);
+            mountedPath = path;
+            restartMs = at;
+        });
+        return true;
+    }
+
     private void move(int delta) {
         if (closing || player == null || current() == null) return;
         int target = index + delta;
         if (repeat == 1) target = Math.floorMod(target,queue.size());
         if (target < 0 || target >= queue.size()) { show("End of queue"); return; }
-        // Release VLC on the worker before replacing its surfaces.
-        closing = true;
-        stop();
-        int id = generation, next = target;
-        worker.execute(() -> main.post(() -> {
-            closing = false;
-            if (isDestroyed() || generation != id) return;
+        int next = target;
+        replacePlayer(() -> {
             if (!visible && !(extras.hidden() && queue.get(next).music)) { home(""); return; }
             index = next;
             play(current().uri, Player.FILE, false);
             if (extras.hidden()) { extras.retitle(title()); openIfReady(); }
+        });
+    }
+
+    /** Release VLC on the worker before replacing its surfaces. */
+    private void replacePlayer(Runnable open) {
+        closing = true;
+        stop();
+        int id = generation;
+        worker.execute(() -> main.post(() -> {
+            closing = false;
+            if (!isDestroyed() && generation == id) open.run();
         }));
     }
 
@@ -894,7 +968,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                 mountDvd(uri);
             else home("Invalid DVD selection.");
         }
-        if (code == Backup.REQUEST && result == RESULT_OK) Backup.result(this,data);
+        if (code == Backup.REQUEST && settings != null) settings.backupResult(result == RESULT_OK ? data : null);
         if (code == 10 && result == RESULT_OK && data != null && data.getData() != null)
             play(data.getData());
     }
@@ -980,8 +1054,11 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             source = virtualDisc.movie ? Player.BLURAY : Player.DVD;
         active = true;
         paused = false;
-        selectFeature = source == Player.DVD && (mountedPath != null || uri.equals(virtualUri) ? feature : getIntent().getBooleanExtra("dvdFeature", false));
-        fit.reset();
+        dvdFeature = selectFeature = source == Player.DVD && (mountedPath != null || uri.equals(virtualUri) ? feature : getIntent().getBooleanExtra("dvdFeature", false));
+        fitTitle = -1;
+        fit.open(getSharedPreferences("pictureSize",MODE_PRIVATE),uri.toString());
+        fitReady = false;
+        resetProbes();
         fit.density = Math.max(1,PictureEngine.panel(this)[0] / (double)Math.max(1,root.getWidth()));
         sourceWidth = sourceHeight = 0;
         video = surface(false);
@@ -1055,7 +1132,9 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
         // Music that carries on in the background draws nothing.
         if (extras.hidden() || !visible && extras.carriesOn()) return;
-        if (active && (holder == video.getHolder() || holder == subs.getHolder())) { extras.detach(); stop(); }
+        if (active && (holder == video.getHolder() || holder == subs.getHolder())) {
+            if (!suspendVideo()) { extras.detach(); stop(); }
+        }
     }
 
     private int audioSetting() {
@@ -1147,7 +1226,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         SharedPreferences keys = positions();
         if (discPlay != null) effects.addAll(discPlay.arguments());
         int kind = discPlay != null ? discPlay.kind() : selectFeature ? Player.DVD_FEATURE : source;
-        boolean holdEnd = current() != null && app().pauseEach();
+        boolean holdEnd = app().pauseEach() && (source == Player.FILE || discPlay != null && !discPlay.menus);
         endPause.open(holdEnd);
         if (holdEnd) effects.add("--play-and-pause");
         int height = visual ? Visualizations.height(this) : root.getHeight();
@@ -1171,8 +1250,19 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                     });
                     return;
                 }
-                Player.Layout layout = (w,h,vw,vh,n,d) ->
-                    main.post(() -> { if (id == generation && w > 0 && h > 0) resize(vw,vh); });
+                Player.Layout layout = (w,h,vw,vh,x,y) -> main.post(() -> {
+                    if (id != generation) return;
+                    // Android sends zero display dimensions when the direct output closes.
+                    if (w <= 0 || h <= 0) {
+                        sourceWidth = sourceHeight = 0;
+                        fitReady = false;
+                        resetProbes();
+                    } else if (vw > 0 && vh > 0) {
+                        sourceWidth = vw;
+                        sourceHeight = vh;
+                        applyFit();
+                    }
+                });
                 if (!music && !platform) extras.settle(info.fps,() -> { if (id == generation) { scaleDown = hdrMode == 2; matchRate(info.fps); } });
                 PictureEngine engine = openingEngine = music || platform || casting || fallback || plan.directHdr || id != generation ? null
                     : extras.open(v,width,height,panel,info,kind,preferSoftware,() -> id == generation,this::retryWithoutPicture);
@@ -1294,26 +1384,79 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         } else route = "Default";
     }
 
-    private void applyFit() {
-        int[] drawn = extras.softwareShape(fit);
-        if (drawn != null) { resize(drawn[0],drawn[1]); return; }
-        if (sourceWidth > 0) resize(sourceWidth,sourceHeight);
-        else if (player != null && !player.platformPlayback() && !visual &&
-                (current() == null || !current().music) &&
-                !fit.apply(player,root.getWidth(),root.getHeight())) show("Picture geometry unavailable");
+    private void resetProbes() {
+        fitVersion++;
+        probing = false;
+        probeFailures = 0;
+        nextProbe = SystemClock.uptimeMillis() + 400;
     }
 
-    private void resize(int w, int h) {
-        if (w <= 0 || h <= 0) return;
-        sourceWidth = w;
-        sourceHeight = h;
-        if (root.getWidth() == 0 || root.getHeight() == 0) return;
-        int[] size = fit.size(root.getWidth(),root.getHeight(),w,h);
-        int width = size[0], height = size[1];
-        boolean placed = extras.fit(width,height);
-        for (SurfaceView view : new SurfaceView[]{video,subs})
-            if (placed && view == video) view.setLayoutParams(new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-            else view.setLayoutParams(new FrameLayout.LayoutParams(width,height,Gravity.CENTER));
+    private void probeBars() {
+        long time = SystemClock.uptimeMillis();
+        if (!fitReady || !fit.needsSample() || probing || time < nextProbe || !video.isShown()) return;
+        probing = true;
+        int version = fitVersion;
+        // Three quick looks for the first answer, then slower ones that can only widen the picture again.
+        nextProbe = time + (fit.settled() ? 3000 : 400);
+        FrameCapture.probe(this,video,worker,drawnWidth,drawnHeight,(status,frame) -> {
+            if (version != fitVersion || player == null) return;
+            probing = false;
+            if (!fit.automatic()) return;
+            if (status != PixelCopy.SUCCESS) {
+                android.util.Log.i("CraftBars","copy status " + status);
+                if (status == PixelCopy.ERROR_SOURCE_INVALID || ++probeFailures >= 5) {
+                    nextProbe = Long.MAX_VALUE;
+                    show("Cannot read the picture. Choose the film shape in Black bars.");
+                }
+            } else {
+                probeFailures = 0;
+                if (fit.sample(frame)) applyFit();
+            }
+        });
+    }
+
+    private void applyFit() {
+        resetProbes();
+        fitReady = false;
+        int w = root.getWidth(), h = root.getHeight();
+        if (player == null || w <= 0 || h <= 0 || visual || current() != null && current().music) return;
+        int[] drawn = extras.softwareShape(fit);
+        int vw = sourceWidth, vh = sourceHeight;
+        if (drawn != null) {
+            vw = drawn[0];
+            vh = drawn[1];
+        } else if (vw <= 0) {
+            if (player.platformPlayback()) return;
+            // GLES draws into a window-sized buffer. Restore its original placement
+            // before scaling so subsequent probes still see the entire frame.
+            int[] shape = io.github.solosaftis.vlccraft.core.PlayerExtras.shape(player);
+            if (shape == null || !extras.active() && !fit.apply(player,w,h)) return;
+            boolean swap = shape[6] >= 4;
+            vw = shape[swap ? 1 : 0];
+            vh = shape[swap ? 0 : 1];
+            fit.pixelAspect(shape[swap ? 3 : 2],shape[swap ? 2 : 3]);
+        } else fit.pixelAspect(1,1); // Android reports the already corrected placement.
+        if (vw <= 0 || vh <= 0) return;
+        int[] size = fit.size(w,h,vw,vh);
+        boolean rendered = extras.active() || sourceWidth == 0;
+        drawnWidth = drawnHeight = 1;
+        float sx = 1, sy = 1;
+        if (rendered && fit.filling()) {
+            int[] original = fit.original(w,h,vw,vh);
+            extras.fit(original[0],original[1]);
+            drawnWidth = original[0] / (double)w;
+            drawnHeight = original[1] / (double)h;
+            sx = size[0] / (float)original[0];
+            sy = size[1] / (float)original[1];
+        } else if (rendered) extras.fit(size[0],size[1]);
+        // Direct MediaCodec receives no source crop from setVideoLayout. Center
+        // the whole buffer and let the window clip it. PGS stays on the full
+        // display-sized subtitle canvas, including captions in encoded bars.
+        video.setScaleX(sx);
+        video.setScaleY(sy);
+        video.setLayoutParams(new FrameLayout.LayoutParams(rendered ? -1 : size[0],
+                rendered ? -1 : size[1],Gravity.CENTER));
+        fitReady = true;
     }
 
     private static String clock(long ms) {
@@ -1335,14 +1478,26 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                 if (scenes != null) scenes.setPaused(true);
                 show("End of item");
             }
-            if (state == 4 && advanced && current() != null) {
+            if (state == 2 && advanced && discPlay != null && repeat != 0 && !paused &&
+                    !app().stopAfterEach() && !app().pauseEach() && discPlay.endedTitle(player)) {
                 complete = true;
-                boolean more = index + 1 < queue.size();
-                if (!app().stopAfterEach()) {
-                    if (repeat == 2) { move(0); return; }
-                    if (repeat == 1 || (more && (current().music || app().nextVideo()))) { move(1); return; }
+                if (replay(repeat,0)) return;
+            }
+            if (state == 4 && advanced) {
+                complete = true;
+                int count = current() == null ? 1 : queue.size();
+                int at = current() == null ? 0 : index;
+                int next = PlaybackPolicy.next(repeat,at,count,current() != null && (current().music || app().nextVideo()),
+                        app().stopAfterEach(),paused && endPause.held());
+                if (next >= 0) {
+                    if (current() != null) {
+                        if (repeat != 0) restartMs = 0;
+                        move(next-at);
+                        return;
+                    }
+                    if (replay(repeat,0)) return;
                 }
-                if (!more && app().afterPlayback() == AppSettings.AFTER_CLOSE) { home(""); finish(); return; }
+                if (current() != null && at+1 == count && app().afterPlayback() == AppSettings.AFTER_CLOSE) { home(""); finish(); return; }
             }
             if ((state == 4 || state == 6) && !advanced && hub.expand(pending)) {
                 Uri address = pending;
@@ -1352,10 +1507,12 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             }
             String[] problem = (state == 4 || state == 6) && source != Player.FILE && !advanced ? player.problem() : null;
             if (problem != null) {
-                home(problem[1]);
+                boolean protectedDisc = problem[0].contains("AACS");
+                String reason = protectedDisc ? KeySource.problem(positions(), problem[1]) : problem[1];
+                home(reason);
                 // The renderer stops first, then the reason is shown with the way to fix it.
-                if (problem[0].contains("AACS")) worker.execute(() -> main.post(() -> main.post(() -> {
-                    if (visible && !active) options = DiscKeys.show(TV.this,positions(),problem[1]);
+                if (protectedDisc) worker.execute(() -> main.post(() -> main.post(() -> {
+                    if (visible && !active) options = DiscKeys.show(TV.this,positions(),reason);
                 })));
                 return;
             }
@@ -1378,12 +1535,24 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                     Disc disc = discPlay.disc;
                     if (!disc.usb && app().history()) Recent.record(TV.this,new Library.Entry(disc.uri,disc.title(),false),0);
                 }
-                if (fit.discMenu(discPlay.navigating(player))) applyFit();
+                int title = discPlay.playingTitle();
+                boolean changed = title >= 0 && title != fitTitle;
+                if (changed) {
+                    fitTitle = title;
+                    fit.open(getSharedPreferences("pictureSize",MODE_PRIVATE),discPlay.disc.info.id + ":" + title);
+                }
+                boolean menu = discPlay.navigating(player) || title < 0 && !advanced;
+                if (fit.discMenu(menu) || changed) applyFit();
+            } else if (source == Player.DVD && fit.discMenu(player.inDvdMenu())) applyFit();
+            if (state == 2 && !paused && (current() == null || !current().music)) {
+                if (!fitReady) applyFit();
+                probeBars();
             }
             long now = player.timeMs(false);
-            if (now > 0 && !advanced) {
-                advanced = true;
-                if (engineOpen) EngineOptions.played(TV.this);
+            if (now > 0) advanced = true;
+            // A paused return can stay at zero until the seek completes.
+            if (engineOpen && (advanced || returnMs >= 0 && state == 2)) {
+                EngineOptions.played(TV.this);
                 engineOpen = false;
             }
             long duration = player.timeMs(true);
@@ -1399,6 +1568,10 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                 session.setMetadata(new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, title())
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, duration).build());
+                if (current() == null && restartMs >= 0) {
+                    if (restartMs > 0) player.seekToMs(restartMs);
+                    restartMs = -1;
+                }
                 if (current() != null) {
                     if (!current().music && source == Player.FILE && !Network.valid(pending) &&
                             objectChannels == 0 && !player.platformPlayback() && positions().getBoolean("bestAudio",false) &&
@@ -1407,7 +1580,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                         Recent.record(TV.this,current(),duration);
                         hub.started(current());
                     }
-                    long resume = hub.position(pending);
+                    long resume = returningVideo ? 0 : hub.position(pending);
                     if (restartMs >= 0) {
                         if (restartMs > 0) player.seekToMs(restartMs);
                         if (restartPaused) pause(true);
@@ -1422,6 +1595,12 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
                     else if (player.seekToMs(resume))
                         show("Resumed at " + clock(resume));
                 }
+            }
+            if (returnMs >= 0 && state == 2) {
+                boolean ok = returnMs == 0 || player.seekToMs(returnMs);
+                returnMs = -1;
+                pause(true);
+                if (!ok) show("Cannot seek");
             }
             if (statsVisible && SystemClock.uptimeMillis() >= statsAt) {
                 diagnostics.setText("VLCCraft  •  " + title().replaceAll("[\\r\\n]", " ").substring(0, Math.min(55,title().length()))
@@ -1440,7 +1619,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             extras.tick(timeline,duration,loopA,loopB);
             subtitleDelay = player.subtitleDelayMs();
             timeline.update(player,queuedMs >= 0 ? queuedMs : now,subtitleDelay);
-            boolean show = !extras.inPip() && ((current() != null && current().music && !visual) || paused || SystemClock.uptimeMillis() < hideAt || state == 1);
+            boolean show = !extras.inPip() && !extras.touchNavigation() && ((current() != null && current().music && !visual) || paused || SystemClock.uptimeMillis() < hideAt || state == 1);
             controls.setVisibility(show && (options == null || !options.isShowing()) ? View.VISIBLE : View.GONE);
             if (bar != null) {
                 if (!show) bar.leave();
@@ -1490,6 +1669,10 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         long replay = value ? -1 : endPause.resume(queuedMs,complete && queuedMs > 0 && player.seekable());
         if (replay >= 0) {
             // A native seek can report success while leaving the old input at EOF.
+            if (current() == null) {
+                if (!replay(2,replay)) home("");
+                return;
+            }
             restartMs = replay;
             restartPaused = false;
             move(0);
@@ -1570,7 +1753,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
 
     private final PlayerHost host = new PlayerHost() {
         @Override public Activity activity() { return TV.this; }
-        @Override public Player player() { return player; }
+        @Override public Player player() { return closing ? null : player; }
         @Override public Library.Entry entry() { return current(); }
         @Override public List<Library.Entry> queue() { return queue; }
         @Override public int index() { return index; }
@@ -1605,6 +1788,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         @Override public boolean controlsShown() { return controls != null && controls.isShown(); }
         @Override public void showControls(boolean value) { if (value) show(""); else hideAt = 0; }
         @Override public boolean menu(String entry) {
+            if (player == null || closing) return false;
             for (Map.Entry<String,Runnable> e : menuItems().entrySet())
                 if (e.getKey().startsWith(entry)) { e.getValue().run(); return true; }
             return false;
@@ -1659,9 +1843,16 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     }
 
     private void choose(String title, String[] labels, java.util.function.IntConsumer action) {
+        choose(title,labels,-1,null,action);
+    }
+
+    private void choose(String title, String[] labels, int row, Runnable back, java.util.function.IntConsumer action) {
         int id = generation;
-        options = Panel.show(this,title,labels,i -> {
+        options = Panel.showAt(this,title,labels,row,i -> {
             if (player != null && generation == id) action.accept(i);
+        });
+        if (back != null) options.setOnCancelListener(d -> {
+            if (player != null && generation == id) back.run();
         });
     }
 
@@ -1737,7 +1928,9 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         return true;
     }
 
-    private void equalizer() {
+    private void equalizer() { equalizer(-1); }
+
+    private void equalizer(int row) {
         String[] presets = player.equalizerPresets();
         int preset = positions().getInt("eq",-1);
         String[] labels = new String[presets.length+2];
@@ -1746,7 +1939,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         System.arraycopy(presets,0,labels,2,presets.length);
         int selected = preset == -1 ? 0 : preset == -2 ? 1 : preset+2;
         if (selected >= 0 && selected < labels.length) labels[selected] = "✓  " + labels[selected];
-        choose("Equalizer",labels,i -> {
+        choose("Equalizer",labels,row,null,i -> {
             if (i != 1) {
                 if (applyEq(i == 0 ? -1 : i-2)) show(labels[i]);
                 return;
@@ -1754,25 +1947,25 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             float[] values = player.equalizerValues(preset);
             if (preset == -2)
                 for (int j=0;j<values.length;j++) values[j] = positions().getFloat("eq"+j,0);
-            bands(values);
+            bands(values,-1);
         });
     }
 
-    private void bands(float[] values) {
+    private void bands(float[] values, int row) {
         float[] hz = player.equalizerFrequencies();
         if (values.length != hz.length+1) { show("Bands unavailable"); return; }
         String[] labels = new String[values.length];
         for (int i=0;i<values.length;i++) labels[i] = (i == 0 ? "Preamp" : Math.round(hz[i-1]) + " Hz")
             + String.format(Locale.ROOT,"   %+.1f dB",values[i]);
-        choose("Adjust bands",labels,i -> {
+        choose("Adjust bands",labels,row,() -> equalizer(1),i -> {
             String[] levels = new String[41];
             for (int j=0;j<41;j++) levels[j] = (Math.round(values[i]) == j-20 ? "✓  " : "") + (j-20) + " dB";
-            choose(labels[i],levels,j -> {
+            choose(labels[i],levels,-1,() -> bands(values,i),j -> {
                 values[i] = j-20;
                 SharedPreferences.Editor edit = positions().edit();
                 for (int k=0;k<values.length;k++) edit.putFloat("eq"+k,values[k]);
                 edit.apply();
-                if (applyEq(-2)) bands(values);
+                if (applyEq(-2)) bands(values,i);
             });
         });
     }
@@ -1827,6 +2020,8 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         });
         if (current() == null || !current().music) {
             menu.put("Picture size   " + fit.label(), () -> options = fit.show(this,this::applyFit));
+            menu.put("Black bars   " + fit.barsLabel(), () -> options = fit.bars(this,this::applyFit));
+            menu.put("Keep picture size for   " + fit.scope(), () -> options = fit.scope(this));
             if (source == Player.FILE && !Network.valid(pending) && !player.platformPlayback())
                 menu.put("Save video frame", () -> FrameCapture.save(this,video,worker));
             if (player.pictureAvailable()) menu.put("Picture adjustments", () -> options = Picture.show(this,player));
@@ -1868,14 +2063,14 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             if (current() == null || !current().music)
                 menu.put("Next frame", () -> { pause(true); player.frame(); });
         }
+        String[] repeatModes = {"Off","All","One"};
+        menu.put("Repeat   " + repeatModes[repeat], () -> choose("Repeat",repeatModes,i -> repeat = i));
         if (current() != null) {
             menu.put("Queue   " + (index+1) + " / " + queue.size(), () -> {
                 String[] titles = new String[queue.size()];
                 for (int i=0;i<titles.length;i++) titles[i] = (i == index ? "✓  " : "") + queue.get(i).title;
                 choose("Play from queue",titles,i -> { if (i != index) move(i-index); });
             });
-            String[] modes = {"Off","All","One"};
-            menu.put("Repeat   " + modes[repeat], () -> choose("Repeat",modes,i -> repeat = i));
             if (queue.size() > 1) {
                 menu.put("Next", () -> move(1));
                 menu.put("Previous", () -> move(-1));
@@ -1930,6 +2125,17 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                cancelBack = active && !closing && (opening || player == null || player.state() == 1);
+                if (cancelBack) home("");
+            }
+            // The originating page may already be visible when the key comes up.
+            if (cancelBack) {
+                if (event.getAction() == KeyEvent.ACTION_UP) cancelBack = false;
+                return true;
+            }
+        }
         if (closing) return true;
         if (browsing && hub.showing()) {
             boolean up = event.getAction() == KeyEvent.ACTION_UP;
@@ -1939,13 +2145,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         }
         if (browsing && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP) {
-                if (discBack != null) discBack.run();
-                else if (virtualScreen) { virtualScreen = false; mounted(null); }
-                else if (mountedBrowser && !mountedFolders.isEmpty()) {
-                    File left = mountedFolders.pop();
-                    if (left.equals(rawFolder)) { rawFolder = null; mountedFolders.push(left); }
-                    mounted(mountedFolders.peek());
-                } else home("");
+                browserBack();
             }
             return true;
         }
@@ -2025,11 +2225,32 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         else worker.execute(close);
     }
 
-    private void stop() {
+    // Either surface can disappear before onStop. Keep the views and queue for openIfReady.
+    private boolean suspendVideo() {
+        if (!active || closing || isFinishing() || current() == null || current().music || source != Player.FILE) return false;
+        if (returnMs >= 0 && player == null && !opening) return true;
+        returnMs = PlaybackPolicy.returnPosition(queuedMs,returnMs >= 0 ? returnMs : restartMs,
+                player == null ? 0 : player.timeMs(false));
+        restartMs = -1;
+        restartPaused = false;
+        stop(true);
+        paused = advanced = fitReady = false;
+        sourceWidth = sourceHeight = 0;
+        if (bar != null) { bar.leave(); bar.update(); }
+        overlay.setText("Opening…");
+        controls.setVisibility(View.VISIBLE);
+        return true;
+    }
+
+    private void stop() { stop(false); }
+
+    private void stop(boolean suspend) {
+        resetProbes();
         Runnable closeEngine = extras.stop();
         preview.clear();
         receiver.stop();
-        bar = null;
+        returningVideo = suspend;
+        if (!suspend) { bar = null; returnMs = -1; }
         // Nothing for ten seconds counts as a failed start. Leaving earlier does not.
         if (engineOpen && SystemClock.uptimeMillis() - openedAt > 10000) EngineOptions.failed(this);
         else if (engineOpen) EngineOptions.left(this);
@@ -2041,7 +2262,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         }
         if (options != null) { options.dismiss(); options = null; }
         if (settings != null) { settings.dismiss(); settings = null; }
-        if (player != null && discPlay != null) discPlay.save(player.state() == 4);
+        if (player != null && discPlay != null) discPlay.save(complete || player.state() == 4);
         long now = player == null ? 0 : player.timeMs(false), duration = player == null ? 0 : player.timeMs(true);
         boolean ended = PlaybackPolicy.ended(complete,now,duration);
         if (player != null && current() != null && !current().music && advanced && !Network.valid(pending)) {
@@ -2057,10 +2278,11 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             params.preferredDisplayModeId = 0;
             getWindow().setAttributes(params);
         }
-        session.setMetadata(null);
+        if (!suspend) session.setMetadata(null);
         generation++;
         queuedMs = -1;
-        active = opening = false;
+        active = suspend;
+        opening = false;
         objectChannels = 0;
         main.removeCallbacks(tick);
         liveTv.clear();
@@ -2090,6 +2312,27 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
             worker.execute(() -> main.post(() -> { if (worker.isShutdown()) free.run(); else worker.execute(free); }));
         }
     }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String action = intent.getAction();
+        // The launcher icon and the notification only bring the window back. Wait for onResume().
+        if (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SEND.equals(action)) main.post(() -> openIncoming(intent));
+    }
+
+    /** A file from another app replaces what plays here instead of stacking a second player. */
+    private void openIncoming(Intent intent) {
+        if (isDestroyed() || isFinishing() || getIntent() != intent) return;
+        if (closing) { main.postDelayed(() -> openIncoming(intent),100); return; }
+        if (active || player != null) {
+            home("");
+            main.post(() -> openIncoming(intent));
+            return;
+        }
+        if (!Incoming.open(hub,intent) && (PROBE_PACKAGE + ".disc").equals(intent.getData() == null ? null : intent.getData().getAuthority()))
+            play(intent.getData());
+    }
+
     @Override protected void onResume() { super.onResume(); visible = true; extras.reveal(); RemoteControl.start(host,actions); openIfReady(); }
     @Override protected void onPause() {
         visible = extras.inPip();
@@ -2101,7 +2344,7 @@ public final class TV extends Activity implements SurfaceHolder.Callback {
         RemoteControl.stop();
         if (extras.hide(session.getSessionToken())) { super.onStop(); return; }
         // A system file picker opened from here still needs the queue that it returns to.
-        if (!(hub.waiting() && player == null && !active) && (pending != null || mounting || virtualDisc != null)) leaveApp();
+        if (!suspendVideo() && !(hub.waiting() && player == null && !active) && (pending != null || mounting || virtualDisc != null)) leaveApp();
         super.onStop();
     }
     @Override protected void onDestroy() { extras.destroy(); extras.reveal(); RemoteControl.stop(); audio.unregisterAudioDeviceCallback(routes); main.removeCallbacks(sleep); stop();

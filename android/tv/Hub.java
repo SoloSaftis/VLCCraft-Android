@@ -27,6 +27,8 @@ import java.util.concurrent.*;
 final class Hub {
     /** Permission request code. DiscKeys uses 15. */
     static final int ACCESS = 16;
+    static final int WRITE_METADATA = 17;
+    Runnable metadataResult;
     /** What the hub needs from the player activity. */
     interface Host {
         FrameLayout root();
@@ -62,6 +64,7 @@ final class Hub {
     private View page;
     private AbsListView list;
     private LinearLayout tools;
+    private FrameLayout area;
     private TextView status, heading;
     private Media media;
     private WifiManager.MulticastLock multicast;
@@ -108,8 +111,15 @@ final class Hub {
     interface Job { Runnable run() throws IOException; }
     /** Runs off the main thread, then the returned action on it. Errors become a toast. */
     void background(Job job) {
-        if (jobs.isShutdown()) return; // The activity closed.
-        jobs.execute(() -> {
+        background(jobs, job);
+    }
+
+    // Queue additions before the next page read, even when Back is pressed immediately.
+    void playlistEdit(Job job) { background(worker, job); }
+
+    private void background(ExecutorService executor, Job job) {
+        if (executor.isShutdown()) return; // The activity closed.
+        executor.execute(() -> {
             Runnable after;
             try { after = job.run(); }
             catch (IOException e) { after = () -> toast(message(e)); }
@@ -183,9 +193,11 @@ final class Hub {
         overlay = null;
     }
 
+    boolean returning() { return resume && !stack.isEmpty(); }
+
     /** After playback started from a page. True when the page is shown again. */
     boolean back() {
-        if (!resume || stack.isEmpty()) return false;
+        if (!returning()) return false;
         resume = false;
         reload();
         return true;
@@ -317,6 +329,7 @@ final class Hub {
         if (top == null || list == null || !showing()) return;
         if (list.getSelectedItemPosition() >= 0) top.selected = list.getSelectedItemPosition();
         top.toolFocus = tools.hasFocus();
+        if (top.toolFocus) top.toolIndex = tools.indexOfChild(tools.findFocus());
     }
 
     /** Loads the top screen again and keeps the selected row. */
@@ -326,6 +339,9 @@ final class Hub {
         remember();
         int id = ++revision;
         if (!showing()) frame();
+        list = null;
+        area.removeAllViews();
+        tools.removeAllViews();
         heading.setText(s.heading());
         status.setText("Loading…");
         if (media != null) media.cancel();
@@ -341,8 +357,19 @@ final class Hub {
             }
             List<Screen.Row> rows = new ArrayList<>(s.rows);
             List<Screen.Tool> buttons = new ArrayList<>(s.tools);
-            main.post(() -> { if (id == revision && !gone()) draw(s, rows, buttons, failure[0]); });
+            main.post(() -> { if (current(s, id)) draw(s, rows, buttons, failure[0], id); });
         });
+    }
+
+    private boolean current(Screen s, int id) {
+        return id == revision && s == top() && showing() && !gone();
+    }
+
+    void reloadAt(int at) {
+        list = null;
+        top().selected = at;
+        top().toolFocus = false;
+        reload();
     }
 
     /** For a changed order or filter, where the old row number means nothing. */
@@ -373,14 +400,17 @@ final class Hub {
         body.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Theme.p.panel, Theme.p.base}));
         heading = label("", 25);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
-        body.addView(heading, -1, dp(46));
+        LinearLayout header = new LinearLayout(activity);
+        if (touch) Library.addBack(header, () -> { if (page == body && showing()) pop(); });
+        header.addView(heading, new LinearLayout.LayoutParams(0, -1, 1));
+        body.addView(header, -1, dp(touch ? 48 : 46));
         tools = new LinearLayout(activity);
         HorizontalScrollView strip = new HorizontalScrollView(activity);
         strip.setHorizontalScrollBarEnabled(false);
         strip.setFocusable(false);
         strip.addView(tools, -2, -2);
         body.addView(strip, -1, -2);
-        FrameLayout area = new FrameLayout(activity);
+        area = new FrameLayout(activity);
         area.setId(View.generateViewId());
         body.addView(area, new LinearLayout.LayoutParams(-1, 0, 1));
         status = label("", 14);
@@ -402,21 +432,18 @@ final class Hub {
         v.setTextColor(focused ? Theme.p.onAccent : on ? Theme.p.accent : Theme.p.text);
     }
 
-    private void draw(Screen s, List<Screen.Row> rows, List<Screen.Tool> buttons, String failure) {
-        if (!showing()) return;
+    private void draw(Screen s, List<Screen.Row> rows, List<Screen.Tool> buttons, String failure, int render) {
         heading.setText(s.heading());
-        int heldTool = -1;
-        for (int i = 0; i < tools.getChildCount(); i++) if (tools.getChildAt(i).isFocused()) heldTool = i;
-        tools.removeAllViews();
+        int heldTool = s.toolFocus ? s.toolIndex : -1;
         for (Screen.Tool t : buttons) {
             TextView v = label(t.label, 15);
             v.setGravity(Gravity.CENTER);
             v.setPadding(dp(15), 0, dp(15), 0);
             v.setFocusable(true);
-            v.setOnClickListener(x -> t.run.run());
+            v.setOnClickListener(x -> { if (current(s, render)) t.run.run(); });
             v.setOnFocusChangeListener((x, focused) -> style(v, focused, t.on));
             v.setOnKeyListener((x, key, event) -> {
-                if (key != KeyEvent.KEYCODE_DPAD_DOWN || list == null || list.getCount() == 0) return false;
+                if (!current(s, render) || key != KeyEvent.KEYCODE_DPAD_DOWN || list == null || list.getCount() == 0) return false;
                 if (event.getAction() == KeyEvent.ACTION_DOWN) focusList(s.selected);
                 return true;
             });
@@ -426,8 +453,7 @@ final class Hub {
             lp.bottomMargin = dp(10);
             tools.addView(v, lp);
         }
-        FrameLayout area = (FrameLayout) ((ViewGroup) page).getChildAt(2);
-        area.removeAllViews();
+        if (failure != null) rows.clear();
         boolean touch = TouchControls.enabled(activity);
         GradientDrawable selector = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{Theme.p.selected, Theme.p.field});
         selector.setCornerRadius(dp(9));
@@ -443,22 +469,24 @@ final class Hub {
             ListView l = new ListView(activity);
             l.setDivider(new ColorDrawable(Theme.p.border));
             l.setDividerHeight(dp(1));
-            l.setOnKeyListener((v, key, event) -> Panel.page(l, key, event));
+            l.setOnKeyListener((v, key, event) -> current(s, render) && Panel.page(l, key, event));
             list = l;
         }
         list.setSelector(selector);
         list.setAdapter(new Adapter(rows, s.grid));
         list.setOnItemClickListener((p, v, i, id) -> {
+            if (!current(s, render)) return;
             s.selected = i;
             if (rows.get(i).open != null) rows.get(i).open.run();
         });
         list.setOnItemLongClickListener((p, v, i, id) -> {
+            if (!current(s, render)) return true;
             s.selected = i;
             if (rows.get(i).menu != null) rows.get(i).menu.run();
             return true;
         });
         list.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int i, long id) { s.selected = i; }
+            @Override public void onItemSelected(AdapterView<?> p, View v, int i, long id) { if (current(s, render)) s.selected = i; }
             @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         area.addView(list, -1, -1);
@@ -468,12 +496,14 @@ final class Hub {
             for (Screen.Row r : rows) menu |= r.menu != null;
             hint = touch ? menu ? "Hold for options" : "" : "OK   Open" + (menu ? "     ·     Hold OK or Menu   Options" : "") + "     ·     Back";
         }
-        status.setText(failure != null ? failure : rows.isEmpty() ? s.empty : hint);
+        // The middle of the page already says why it is empty.
+        status.setText(failure != null || rows.isEmpty() ? "" : hint);
         if (failure != null || rows.isEmpty()) {
             TextView note = label(failure != null ? failure : s.empty, 18);
             note.setSingleLine(false);
             note.setGravity(Gravity.CENTER);
             note.setFocusable(tools.getChildCount() == 0);
+            note.setDefaultFocusHighlightEnabled(false);
             area.addView(note, -1, -1);
             list.setFocusable(false);
             if (tools.getChildCount() > 0) tools.getChildAt(Math.max(0, Math.min(heldTool, tools.getChildCount() - 1))).requestFocus();

@@ -5,34 +5,43 @@ set -euo pipefail
 cd "$(dirname "$0")"
 abi=${1:-}
 case "$abi" in
+    --sources) target= ;;
     arm64-v8a) target=aarch64-linux-android ;;
     armeabi-v7a) target=armv7-linux-androideabi ;;
     x86_64) target=x86_64-linux-android ;;
-    *) echo "Usage: $0 arm64-v8a|armeabi-v7a|x86_64" >&2; exit 2 ;;
+    *) echo "Usage: $0 --sources|arm64-v8a|armeabi-v7a|x86_64" >&2; exit 2 ;;
 esac
 sdk="${ANDROID_HOME:-$PWD/.work/sdk}"
 ndk="${ANDROID_NDK:-$sdk/ndk/28.2.13676358}"
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 cc="$bin/${target/armv7-/armv7a-}26-clang"
-[[ -x $cc ]] || { echo "Missing NDK compiler: $cc" >&2; exit 1; }
 
 repo=.work/oadec
 pin=2f6a5920a507216b60b0590f6ab2bc2bc1c8908e
 url=https://github.com/blast1see/oadec
+mkdir -p .work
+if [[ -f $repo/.source-revision ]]; then
+    test "$(cat "$repo/.source-revision")" = "$pin"
+    export CARGO_NET_OFFLINE=true
+else
+    if [[ ! -e $repo ]]; then
+        tmp=$(mktemp -d .work/oadec.XXXXXXXX)
+        trap 'rm -rf "$tmp"' EXIT
+        git clone --no-checkout "$url" "$tmp"
+        git -C "$tmp" checkout --detach "$pin"
+        mv -T "$tmp" "$repo"
+    fi
+    if [[ $(git -C "$repo" rev-parse HEAD) != "$pin" ]] || ! git -C "$repo" diff --quiet HEAD --; then
+        echo "Expected clean oadec revision $pin in $repo. Existing checkout left intact." >&2
+        exit 1
+    fi
+fi
+if [[ $abi == --sources ]]; then
+    exec cargo +nightly fetch --locked --manifest-path objects/Cargo.toml
+fi
+[[ -x $cc ]] || { echo "Missing NDK compiler: $cc" >&2; exit 1; }
 out=".work/objects/$abi"
 mkdir -p "$out"
-if [[ ! -e $repo ]]; then
-    tmp=$(mktemp -d .work/oadec.XXXXXXXX)
-    trap 'rm -rf "$tmp"' EXIT
-    git clone --no-checkout "$url" "$tmp"
-    git -C "$tmp" checkout --detach "$pin"
-    mv -T "$tmp" "$repo"
-fi
-if [[ $(git -C "$repo" rev-parse HEAD) != "$pin" ]] || ! git -C "$repo" diff --quiet HEAD --; then
-    echo "Expected clean oadec revision $pin in $repo. Existing checkout left intact." >&2
-    exit 1
-fi
-
 key=${target^^}
 export "CARGO_TARGET_${key//-/_}_LINKER=$cc"
 export "CC_${target//-/_}=$cc" "AR_${target//-/_}=$bin/llvm-ar"

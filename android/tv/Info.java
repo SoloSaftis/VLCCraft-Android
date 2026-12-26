@@ -95,40 +95,63 @@ final class Info {
             String value = changes.containsKey(EDIT[i]) ? changes.get(EDIT[i]) : r.meta[EDIT[i]];
             rows[i+1] = (changes.containsKey(EDIT[i]) ? "✓  " : "") + Media.FIELDS[EDIT[i]] + "   ·   " + (value == null || value.isEmpty() ? "—" : value);
         }
+        Screen origin = hub.top();
+        Runnable retry = () -> {
+            if (hub.showing() && hub.top() == origin && !hub.gone()) fields(entry, path, r, changes);
+        };
         Panel.showAt(hub.activity, "Edit metadata", rows, changes.isEmpty() ? 1 : 0, i -> {
-            if (i == 0) { if (changes.isEmpty()) fields(entry, path, r, changes); else save(entry, path, changes); return; }
+            if (i == 0) { if (changes.isEmpty()) fields(entry, path, r, changes); else save(entry, path, changes, retry); return; }
             int field = EDIT[i-1];
             String now = changes.containsKey(field) ? changes.get(field) : r.meta[field];
             Ask.form(hub.activity, Media.FIELDS[field], null, new Ask.Field[]{new Ask.Field(Media.FIELDS[field], now == null ? "" : now, Ask.TEXT)}, null, false, "OK", v -> null, (v, box) -> {
                 if (v[0].equals(r.meta[field] == null ? "" : r.meta[field])) changes.remove(field); else changes.put(field, v[0]);
                 fields(entry, path, r, changes);
             }, () -> fields(entry, path, r, changes));
+        }).setOnCancelListener(d -> {
+            if (!changes.isEmpty()) Panel.showAt(hub.activity, "Discard changes?", new String[]{"Keep editing", "Discard"}, 0,
+                i -> { if (i == 0) retry.run(); }).setOnCancelListener(cancel -> retry.run());
         });
     }
 
-    private void save(Library.Entry entry, String path, Map<Integer,String> changes) {
-        if ("file".equals(entry.uri.getScheme()) && new File(path).canWrite()) { write(entry, path, changes); return; }
-        if (Build.VERSION.SDK_INT >= 30) {
-            if (!"media".equals(entry.uri.getAuthority())) { hub.toast("This file is read only."); return; }
-            PendingIntent ask = MediaStore.createWriteRequest(hub.activity.getContentResolver(), Collections.singletonList(entry.uri));
-            if (!hub.ask(ask.getIntentSender(), data -> { if (data != null) write(entry, path, changes); }))
-                hub.toast("This device cannot confirm changes to media files.");
-        } else if (hub.activity.checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") != PackageManager.PERMISSION_GRANTED) {
-            hub.activity.requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"}, Hub.ACCESS);
-            hub.toast("Allow storage access, then save again.");
-        } else write(entry, path, changes);
+    private void save(Library.Entry entry, String path, Map<Integer,String> changes, Runnable retry) {
+        try {
+            requestWrite(entry, path, changes, retry);
+        } catch (RuntimeException unavailable) {
+            hub.metadataResult = null;
+            hub.toast("Could not request write access.");
+            retry.run();
+        }
     }
 
-    private void write(Library.Entry entry, String path, Map<Integer,String> changes) {
-        hub.background(() -> {
-            boolean ok = hub.media().save(path, changes);
-            if (ok) {
-                android.media.MediaScannerConnection.scanFile(hub.activity.getApplicationContext(), new String[]{path}, null, null);
-                MediaIndex.invalidate();
+    private void requestWrite(Library.Entry entry, String path, Map<Integer,String> changes, Runnable retry) {
+        if ("file".equals(entry.uri.getScheme()) && new File(path).canWrite()) { write(entry, path, changes, retry); return; }
+        if (Build.VERSION.SDK_INT >= 30) {
+            if (!"media".equals(entry.uri.getAuthority())) { hub.toast("This file is read only."); retry.run(); return; }
+            PendingIntent ask = MediaStore.createWriteRequest(hub.activity.getContentResolver(), Collections.singletonList(entry.uri));
+            if (!hub.ask(ask.getIntentSender(), data -> { if (data != null) write(entry, path, changes, retry); else retry.run(); })) {
+                hub.toast("This device cannot confirm changes to media files.");
+                retry.run();
             }
+        } else if (hub.activity.checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") != PackageManager.PERMISSION_GRANTED) {
+            hub.metadataResult = retry;
+            hub.activity.requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"}, Hub.WRITE_METADATA);
+        } else write(entry, path, changes, retry);
+    }
+
+    private void write(Library.Entry entry, String path, Map<Integer,String> changes, Runnable retry) {
+        Screen origin = hub.top();
+        hub.background(() -> {
+            boolean ok;
+            try { ok = hub.media().save(path, changes); }
+            catch (RuntimeException | LinkageError e) { ok = false; }
+            if (!ok) return () -> { hub.toast("Could not save metadata."); retry.run(); };
+            try {
+                android.media.MediaScannerConnection.scanFile(hub.activity.getApplicationContext(), new String[]{path}, null, null);
+            } catch (RuntimeException ignored) {}
+            MediaIndex.invalidate();
             return () -> {
-                hub.toast(ok ? "Metadata saved" : "Could not write metadata. The format may not support it, or the file is read only.");
-                if (hub.showing()) hub.reload();
+                hub.toast("Metadata saved");
+                if (hub.showing() && hub.top() == origin) hub.reload();
             };
         });
     }

@@ -3,7 +3,6 @@ package io.github.solosaftis.vlccraft;
 
 import android.app.Activity;
 import android.content.*;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -12,6 +11,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -20,7 +20,6 @@ final class Backup {
     static final int REQUEST = 20;
     private static final int LIMIT = 1 << 20;
     private static final String PREFIX = "VLCCraft-settings-";
-    private static java.util.function.Consumer<String> picked;
 
     private static BackupRules rules() {
         Set<String> patterns = new TreeSet<>();
@@ -41,7 +40,7 @@ final class Backup {
             for (Map.Entry<String,?> e : new TreeMap<>(c.getSharedPreferences(file, Context.MODE_PRIVATE).getAll()).entrySet()) {
                 Object v = e.getValue();
                 if (!rules.allows(file, e.getKey()) || !BackupRules.valid(file, e.getKey(), v)) continue;
-                values.put(file + "/" + e.getKey(), new JSONObject().put("type", v.getClass().getSimpleName()).put("value", v instanceof Float ? v.toString() : v));
+                values.put(file + "/" + e.getKey(), new JSONObject().put("type", v.getClass().getSimpleName()).put("value", encoded(v)));
             }
         return new JSONObject().put("application", "VLCCraft").put("version", 1).put("settings", values).toString(1);
     }
@@ -90,9 +89,14 @@ final class Backup {
         return files;
     }
 
-    static String load(Context c, File file) {
-        try (InputStream in = new FileInputStream(file)) { return read(c, in); }
-        catch (IOException e) { return "The file could not be read."; }
+    static void load(SettingsScreen screen, File file, Uri uri) {
+        Context c = screen.activity;
+        screen.<Consumer<SettingsScreen>>file(() -> {
+            try (InputStream in = file != null ? new FileInputStream(file) : c.getContentResolver().openInputStream(uri)) {
+                if (in != null) return read(c, in);
+            } catch (IOException | RuntimeException ignored) {}
+            return s -> s.toast("The file could not be read.");
+        }, result -> result.accept(screen));
     }
 
     static Intent picker(Context c) {
@@ -101,32 +105,17 @@ final class Backup {
         return target == null || target.getPackageName().equals("com.android.tv.frameworkpackagestubs") ? null : pick;
     }
 
-    static void pick(Activity a, java.util.function.Consumer<String> done) {
-        picked = done;
-        try { a.startActivityForResult(picker(a), REQUEST); }
-        catch (RuntimeException e) { done.accept("No file picker is available."); }
-    }
-
-    static void result(Activity a, Intent data) {
-        if (picked == null || data == null || data.getData() == null) return;
-        String message;
-        try (InputStream in = a.getContentResolver().openInputStream(data.getData())) {
-            message = in == null ? "The file could not be read." : read(a, in);
-        } catch (IOException | RuntimeException e) { message = "The file could not be read."; }
-        picked.accept(message);
-        picked = null;
-    }
-
-    private static String read(Context c, InputStream in) throws IOException {
+    private static Consumer<SettingsScreen> read(Context c, InputStream in) throws IOException {
+        Consumer<SettingsScreen> invalid = screen -> screen.toast("This is not a VLCCraft settings file.");
         ByteArrayOutputStream raw = new ByteArrayOutputStream();
         byte[] block = new byte[8192];
         for (int n; (n = in.read(block)) > 0;) {
             raw.write(block, 0, n);
-            if (raw.size() > LIMIT) return "This is not a VLCCraft settings file.";
+            if (raw.size() > LIMIT) return invalid;
         }
         try {
             JSONObject root = new JSONObject(new String(raw.toByteArray(), StandardCharsets.UTF_8));
-            if (!"VLCCraft".equals(root.optString("application")) || root.optInt("version") != 1) return "This is not a VLCCraft settings file.";
+            if (!"VLCCraft".equals(root.optString("application")) || root.optInt("version") != 1) return invalid;
             JSONObject values = root.getJSONObject("settings");
             BackupRules rules = rules();
             // Check everything first, so that a broken file changes nothing.
@@ -142,20 +131,29 @@ final class Backup {
                 if (!BackupRules.valid(file, key, v)) { skipped++; continue; }
                 wanted.computeIfAbsent(file, k -> new LinkedHashMap<>()).put(key, v);
             }
+            List<SharedPreferences.Editor> edits = new ArrayList<>();
             int count = 0;
             for (Map.Entry<String,Map<String,Object>> file : wanted.entrySet()) {
                 SharedPreferences.Editor edit = c.getSharedPreferences(file.getKey(), Context.MODE_PRIVATE).edit();
                 for (Map.Entry<String,Object> e : file.getValue().entrySet()) { put(edit, e.getKey(), e.getValue()); count++; }
-                edit.apply();
+                edits.add(edit);
             }
-            EngineOptions.retry(c);
-            MessagesPage.apply(c);
-            if (!AppSettings.of(c).history()) WatchNext.clear(c);
-            return count + " settings restored" + (skipped == 0 ? "." : ", " + skipped + " skipped.");
-        } catch (JSONException | RuntimeException e) { return "This is not a VLCCraft settings file."; }
+            if (count == 0) return screen -> screen.toast("No settings to restore.");
+            String message = count + " settings restored" + (skipped == 0 ? "." : ", " + skipped + " skipped.");
+            return screen -> screen.confirm("Restore these settings?", "Restore", () -> {
+                for (SharedPreferences.Editor edit : edits) edit.apply();
+                EngineOptions.retry(c);
+                MessagesPage.apply(c);
+                if (!AppSettings.of(c).history()) WatchNext.clear(c);
+                screen.toast(message);
+                screen.back();
+            });
+        } catch (JSONException | RuntimeException e) { return invalid; }
     }
 
-    private static Object typed(String type, Object raw) {
+    static Object encoded(Object v) { return v instanceof Float ? v.toString() : v; }
+
+    static Object typed(String type, Object raw) {
         // Only floats are serialized as text. Never coerce a JSON object into a string.
         if (type.equals("Float") && raw instanceof String) return Float.valueOf((String) raw);
         return raw.getClass().getSimpleName().equals(type) ? raw : null;

@@ -20,6 +20,7 @@ final class PlayerLayout {
         }
     }
 
+    static final String PIP = "Picture-in-picture";
     static final Map<String,Control> CONTROLS = new LinkedHashMap<>();
     private static void button(String id, String title, String label, String action) { CONTROLS.put(id, new Control(id, title, label, action, false)); }
     private static void info(String id, String title) { CONTROLS.put(id, new Control(id, title, "", "", true)); }
@@ -52,7 +53,7 @@ final class PlayerLayout {
         button("chapterNext", "Next chapter", "Chapter +", "chapter-next");
         button("discMenu", "Disc menu", "Disc menu", "disc-menu");
         button("cast", "Cast to a device", "Cast", "menu:Cast");
-        button("pip", "Picture in picture", "PiP", "menu:Picture in picture");
+        button("pip", "Picture in picture", "PiP", "menu:" + PIP);
         button("favorite", "Favourite", "Favourite", "menu:Add favourite|Remove favourite");
         button("bookmark", "Set bookmark", "Bookmark", "menu:Set bookmark");
         button("bookmarks", "Go to bookmark", "To bookmark", "menu:Go to bookmark");
