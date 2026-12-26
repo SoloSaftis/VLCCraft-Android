@@ -133,7 +133,13 @@ libaudio_format_plugin_la_SOURCES = audio_filter/converter/format.c
 libaudio_format_plugin_la_CPPFLAGS = $(AM_CPPFLAGS)
 libaudio_format_plugin_la_LIBADD = $(LIBM)
 
-libtospdif_plugin_la_SOURCES = audio_filter/converter/tospdif.c \
+if HAVE_ANDROID
+if HAVE_AVFORMAT
+libtospdif_plugin_la_CFLAGS = $(AM_CFLAGS) $(AVFORMAT_CFLAGS) -DANDROID_TIMED_TRUEHD
+libtospdif_plugin_la_LIBADD = $(AVFORMAT_LIBS)
+endif
+endif
+libtospdif_plugin_la_SOURCES = audio_filter/converter/tospdif.c audio_filter/converter/truehd_mux.h \
 	packetizer/a52.h \
 	packetizer/dts_header.c packetizer/dts_header.h
 

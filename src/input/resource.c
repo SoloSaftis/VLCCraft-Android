@@ -67,6 +67,7 @@ struct input_resource_t
     /* */
     input_thread_t *p_input;
     bool menu_frame;
+    atomic_bool menu_visible; /* readable without waiting for an output */
     bool disc_framing;
     char *disc_crop;
     char *disc_aspect;
@@ -323,6 +324,7 @@ input_resource_t *input_resource_New( vlc_object_t *p_parent )
     vlc_list_init( &p_resource->vout_rscs );
 
     vlc_atomic_rc_init( &p_resource->rc );
+    atomic_init( &p_resource->menu_visible, false );
     p_resource->p_parent = p_parent;
     vlc_mutex_init( &p_resource->lock );
     vlc_mutex_init( &p_resource->lock_hold );
@@ -362,6 +364,7 @@ void input_resource_SetInput( input_resource_t *p_resource, input_thread_t *p_in
     /* */
     p_resource->p_input = p_input;
     p_resource->menu_frame = false;
+    atomic_store(&p_resource->menu_visible, false);
     p_resource->disc_framing = false;
     free(p_resource->disc_crop);
     free(p_resource->disc_aspect);
@@ -574,6 +577,7 @@ vout_thread_t *input_resource_HoldDummyVout( input_resource_t *p_resource )
  * transitions with RequestVout and retain the state for future outputs. */
 void input_resource_SetMenuFrame(input_resource_t *resource, bool enabled)
 {
+    atomic_store(&resource->menu_visible, enabled);
     vlc_mutex_lock(&resource->lock);
     resource->disc_framing = true;
     resource->menu_frame = enabled;
@@ -582,6 +586,11 @@ void input_resource_SetMenuFrame(input_resource_t *resource, bool enabled)
         if (rsc->started)
             vout_SetMenuFrame(rsc->vout, enabled);
     vlc_mutex_unlock(&resource->lock);
+}
+
+bool input_resource_IsMenuVisible(input_resource_t *resource)
+{
+    return atomic_load(&resource->menu_visible);
 }
 
 void input_resource_HoldVouts( input_resource_t *p_resource, vout_thread_t ***ppp_vout,

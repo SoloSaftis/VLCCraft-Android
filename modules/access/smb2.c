@@ -962,8 +962,14 @@ Open(vlc_object_t *p_obj)
 
     while (VLC_SMB2_STATUS_DENIED(ret)
         && vlc_credential_get(&credential, access, "smb-user", "smb-pwd",
-                              SMB_LOGIN_DIALOG_TITLE, SMB_LOGIN_DIALOG_TEXT,
-                              sys->encoded_url.psz_host) == 0)
+                              SMB_LOGIN_DIALOG_TITLE,
+#ifdef __ANDROID__
+                              "Login to smb://%s port %u", sys->encoded_url.psz_host,
+                              sys->encoded_url.i_port ? sys->encoded_url.i_port : 445u
+#else
+                              SMB_LOGIN_DIALOG_TEXT, sys->encoded_url.psz_host
+#endif
+                             ) == 0)
         ret = vlc_smb2_connect_open_share(access, url, &credential, false);
     free(resolved_host);
     free(url);

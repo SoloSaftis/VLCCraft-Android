@@ -210,6 +210,8 @@ vlc_module_begin ()
     add_bool("mediacodec", true, MEDIACODEC_ENABLE_TEXT, NULL)
     add_bool(CFG_PREFIX "dr", true,
              DIRECTRENDERING_TEXT, DIRECTRENDERING_LONGTEXT)
+    add_bool(CFG_PREFIX "hdr-metadata", false,
+             N_("Pass container HDR metadata to the decoder"), NULL)
     add_bool(CFG_PREFIX "audio", false,
              MEDIACODEC_AUDIO_TEXT, MEDIACODEC_AUDIO_LONGTEXT)
     add_bool(CFG_PREFIX "tunneled-playback", false,
@@ -600,6 +602,29 @@ mc_to_vlc_color_transfer(enum mc_media_format_color_transfer_t mc_transfer)
     }
 }
 
+/* CTA-861.3 static metadata type 1. Containers can carry it when the stream
+ * has no SEI, and the platform decoder only sees the stream. */
+static bool FillHdrStatic(const video_format_t *fmt, uint8_t out[25])
+{
+    if (fmt->transfer != TRANSFER_FUNC_SMPTE_ST2084
+     || fmt->mastering.max_luminance < 10000 || !fmt->mastering.white_point[0])
+        return false;
+
+    const uint16_t *gbr = fmt->mastering.primaries;
+    const uint32_t max = fmt->mastering.max_luminance / 10000;
+    const uint16_t values[12] = {
+        gbr[4], gbr[5], gbr[0], gbr[1], gbr[2], gbr[3],
+        fmt->mastering.white_point[0], fmt->mastering.white_point[1],
+        __MIN(max, UINT16_MAX), /* cd/m2 */
+        __MIN(fmt->mastering.min_luminance, UINT16_MAX), /* 0.0001 cd/m2 */
+        fmt->lighting.MaxCLL, fmt->lighting.MaxFALL,
+    };
+    out[0] = 0;
+    for (size_t i = 0; i < ARRAY_SIZE(values); i++)
+        SetWLE(&out[1 + 2 * i], values[i]);
+    return true;
+}
+
 /*****************************************************************************
  * StartMediaCodec: Create the mediacodec instance
  *****************************************************************************/
@@ -619,6 +644,8 @@ static int StartMediaCodec(decoder_t *p_dec)
         args.video.color.range = vlc_to_mc_color_range(p_dec->fmt_out.video.color_range);
         args.video.color.standard = vlc_to_mc_color_standard(p_dec->fmt_out.video.primaries, p_dec->fmt_out.video.space);
         args.video.color.transfer = vlc_to_mc_color_transfer(p_dec->fmt_out.video.transfer);
+        args.video.b_hdr_static = var_InheritBool(p_dec, CFG_PREFIX "hdr-metadata")
+            && FillHdrStatic(&p_dec->fmt_in->video, args.video.hdr_static);
 
 
         args.video.b_tunneled_playback = args.video.p_surface ?
@@ -1059,7 +1086,6 @@ CreateSurface(decoder_t *p_dec, vlc_decoder_device *dec_dev,
     }
 
     p_sys->video.surfacetexture = vlc_asurfacetexture_New(awh, false);
-    assert(p_sys->video.surfacetexture);
     if (p_sys->video.surfacetexture == NULL)
         goto error;
 
@@ -1124,6 +1150,17 @@ CreateVideoContext(decoder_t *p_dec)
         || !can_set_video_layout;
 
     bool use_surfacetexture = need_gpu_transform && can_use_surfacetexture;
+
+    // A direct output surface preserves decoder dataspace and mastering metadata
+    // on TVs where re-queuing private buffers loses the original HDR tags.
+    // For OpenGL use the SurfaceTexture crop transform. A private 4096-wide
+    // buffer can otherwise expose padding to the right of a 3840-wide frame.
+    if ((awh_caps & AWH_CAPS_DIRECT_SURFACE) && (!need_gpu_transform || use_surfacetexture))
+    {
+        int direct = CreateSurface(p_dec, dec_dev, awh, use_surfacetexture);
+        vlc_decoder_device_Release(dec_dev);
+        return direct;
+    }
 
     int ret = CreateSurfaceFromAImageReader(p_dec, dec_dev, awh,
                                             need_gpu_transform);

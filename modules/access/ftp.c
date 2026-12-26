@@ -468,6 +468,7 @@ static int Login( vlc_object_t *p_access, access_sys_t *p_sys, const char *path 
         vlc_UrlClean( &url );
         goto error;
     }
+    url.i_port = p_sys->url.i_port;
     vlc_credential_init( &credential, &url );
     bool b_logged = false;
 
@@ -500,8 +501,15 @@ static int Login( vlc_object_t *p_access, access_sys_t *p_sys, const char *path 
             break;
     }
     while( vlc_credential_get( &credential, p_access, "ftp-user", "ftp-pwd",
-                               LOGIN_DIALOG_TITLE, LOGIN_DIALOG_TEXT,
-                               url.psz_host ) == 0 );
+#ifdef __ANDROID__
+                               LOGIN_DIALOG_TITLE, "Login to %s://%s port %u",
+                               p_sys->tlsmode == IMPLICIT ? "ftps" :
+                               p_sys->tlsmode == EXPLICIT ? "ftpes" : "ftp",
+                               p_sys->url.psz_host, p_sys->url.i_port
+#else
+                               LOGIN_DIALOG_TITLE, LOGIN_DIALOG_TEXT, url.psz_host
+#endif
+                             ) == 0 );
 
     if( b_logged )
     {

@@ -1,0 +1,200 @@
+Let the application supply a drive that has no device node
+
+Android gives apps a USB drive but no block device. Paths claimed by the
+callbacks use them for reads and for the DVD ioctls. Everything else, and
+builds that never set the callbacks, behave as before.
+
+diff --git a/src/device.c b/src/device.c
+index 84e52f6..f60fbcd 100644
+--- a/src/device.c
++++ b/src/device.c
+@@ -101,10 +101,56 @@ static int win2k_readv ( dvdcss_t, const struct iovec *, int );
+ static int os2_open ( dvdcss_t, const char * );
+ #endif
+ 
++const dvdcss_drive_cb *dvdcss_drive;
++
++LIBDVDCSS_EXPORT void dvdcss_set_drive_cb ( const dvdcss_drive_cb *p_cb )
++{
++    dvdcss_drive = p_cb;
++}
++
++static int drive_seek ( dvdcss_t dvdcss, int i_blocks )
++{
++    return dvdcss->i_pos = i_blocks;
++}
++
++static int drive_read ( dvdcss_t dvdcss, void *p_buffer, int i_blocks )
++{
++    int i_ret = dvdcss_drive->pf_read( dvdcss->i_fd, p_buffer,
++                                       i_blocks * DVDCSS_BLOCK_SIZE,
++                                       (int64_t)dvdcss->i_pos * DVDCSS_BLOCK_SIZE );
++    if( i_ret < 0 )
++    {
++        print_error( dvdcss, "read error" );
++        return i_ret;
++    }
++    i_ret /= DVDCSS_BLOCK_SIZE;
++    dvdcss->i_pos += i_ret;
++    return i_ret;
++}
++
++static int drive_readv ( dvdcss_t dvdcss, const struct iovec *p_iovec, int i_blocks )
++{
++    int i_total = 0;
++    while( i_blocks-- > 0 )
++    {
++        int i_wanted = p_iovec->iov_len / DVDCSS_BLOCK_SIZE;
++        int i_ret = drive_read( dvdcss, p_iovec->iov_base, i_wanted );
++        if( i_ret < 0 )
++            return i_ret;
++        i_total += i_ret;
++        if( i_ret < i_wanted )
++            break;
++        p_iovec++;
++    }
++    return i_total;
++}
++
+ int dvdcss_use_ioctls( dvdcss_t dvdcss )
+ {
+     if( dvdcss->p_stream )
+         return 0;
++    if( dvdcss->i_fd >= DVDCSS_FIRST_DRIVE )
++        return 1;
+ 
+ #if defined( _WIN32 )
+     if( dvdcss->b_file )
+@@ -374,6 +420,20 @@ int dvdcss_open_device ( dvdcss_t dvdcss )
+         return 0;
+     }
+ 
++    if( dvdcss_drive )
++    {
++        int i_handle = dvdcss_drive->pf_open( psz_device );
++        if( i_handle >= DVDCSS_FIRST_DRIVE )
++        {
++            print_debug( dvdcss, "using application drive for access" );
++            dvdcss->i_fd = i_handle;
++            dvdcss->pf_seek  = drive_seek;
++            dvdcss->pf_read  = drive_read;
++            dvdcss->pf_readv = drive_readv;
++            return 0;
++        }
++    }
++
+ #if defined( _WIN32 )
+     dvdcss->b_file = 1;
+     /* If device is "X:" or "X:\", we are not actually opening a file. */
+@@ -418,6 +478,8 @@ int dvdcss_close_device ( dvdcss_t dvdcss )
+     {
+         return 0;
+     }
++    if( dvdcss->i_fd >= DVDCSS_FIRST_DRIVE )
++        return dvdcss_drive->pf_close( dvdcss->i_fd );
+ 
+ #if defined( _WIN32 )
+     /* Free readv temporary buffer */
+diff --git a/src/device.h b/src/device.h
+index e098ec2..4ebd963 100644
+--- a/src/device.h
++++ b/src/device.h
+@@ -53,4 +53,9 @@ void dvdcss_check_device ( dvdcss_t );
+ int  dvdcss_open_device  ( dvdcss_t );
+ int  dvdcss_close_device ( dvdcss_t );
+ 
++/* The application supplied drive, see dvdcss_set_drive_cb(). Its handles start
++ * above any file descriptor. */
++#define DVDCSS_FIRST_DRIVE 0x40000000
++extern const dvdcss_drive_cb *dvdcss_drive;
++
+ #endif /* DVDCSS_DEVICE_H */
+diff --git a/src/dvdcss/dvdcss.h b/src/dvdcss/dvdcss.h
+index bd3dbe5..7e3f7de 100644
+--- a/src/dvdcss/dvdcss.h
++++ b/src/dvdcss/dvdcss.h
+@@ -87,6 +87,21 @@ typedef struct dvdcss_stream_cb
+ /*
+  * Exported prototypes.
+  */
++/**
++ * Access to a drive without a device node. pf_open returns a handle of at
++ * least 0x40000000 for paths that stand for the drive and -1 for all others.
++ * pf_ioctl takes the Linux DVD_AUTH, DVD_READ_STRUCT and SG_IO requests.
++ */
++typedef struct dvdcss_drive_cb
++{
++    int (*pf_open)  ( const char *psz_path );
++    int (*pf_close) ( int i_handle );
++    int (*pf_read)  ( int i_handle, void *p_buffer, int i_size, int64_t i_offset );
++    int (*pf_ioctl) ( int i_handle, unsigned long i_request, void *p_arg );
++} dvdcss_drive_cb;
++
++LIBDVDCSS_EXPORT void dvdcss_set_drive_cb ( const dvdcss_drive_cb * );
++
+ LIBDVDCSS_EXPORT dvdcss_t dvdcss_open  ( const char *psz_target );
+ LIBDVDCSS_EXPORT dvdcss_t dvdcss_open_stream( void *p_stream,
+                                               dvdcss_stream_cb *p_stream_cb );
+diff --git a/src/ioctl.c b/src/ioctl.c
+index 7da97fe..de143e1 100644
+--- a/src/ioctl.c
++++ b/src/ioctl.c
+@@ -99,6 +99,17 @@
+ 
+ #define DVD_CHALLENGE_SIZE 10
+ 
++#if defined( __linux__ )
++#include "device.h"
++static int drive_or_ioctl( int i_fd, unsigned long i_request, void *p_arg )
++{
++    if( i_fd >= DVDCSS_FIRST_DRIVE )
++        return dvdcss_drive->pf_ioctl( i_fd, i_request, p_arg );
++    return ioctl( i_fd, i_request, p_arg );
++}
++#define ioctl( fd, request, arg ) drive_or_ioctl( fd, request, arg )
++#endif
++
+ /*****************************************************************************
+  * Local prototypes, OS-specific
+  *****************************************************************************/
+diff --git a/src/libdvdcpxm.c b/src/libdvdcpxm.c
+index c318dfb..65752ed 100644
+--- a/src/libdvdcpxm.c
++++ b/src/libdvdcpxm.c
+@@ -526,6 +526,18 @@ int process_mkb( uint8_t *p_mkb, size_t mkb_len, device_key_t *p_dev_keys, int n
+     return -1;
+ }
+ 
++/* Identify the drive that holds the disc. An application's drive has no node. */
++static int cpxm_device( dvdcss_t dvdcss, struct stat *p_stat )
++{
++    if ( dvdcss->i_fd >= DVDCSS_FIRST_DRIVE )
++    {
++        memset( p_stat, 0, sizeof( *p_stat ) );
++        p_stat->st_dev = (dev_t)-1;
++        return 0;
++    }
++    return fstat( dvdcss->i_fd, p_stat );
++}
++
+ /* Function should be called on a dvdcss var to set cppm struct which needs
+  * to persist in order to decrypt the media */
+ LIBDVDCSS_EXPORT int dvdcpxm_init( dvdcss_t dvdcss, uint8_t *p_input )
+@@ -537,7 +549,7 @@ LIBDVDCSS_EXPORT int dvdcpxm_init( dvdcss_t dvdcss, uint8_t *p_input )
+     {
+         cpxm_cache *cpxm_iterator = g_cpxm_cache;
+         struct stat file_stat;
+-        if ( fstat( dvdcss->i_fd, &file_stat ) != 0 )
++        if ( cpxm_device( dvdcss, &file_stat ) != 0 )
+             return -1;
+         while ( cpxm_iterator != NULL )
+         {
+@@ -624,7 +636,7 @@ LIBDVDCSS_EXPORT int dvdcpxm_init( dvdcss_t dvdcss, uint8_t *p_input )
+         return -1;
+ 
+     struct stat stat;
+-    if ( fstat(dvdcss->i_fd, &stat) != 0 )
++    if ( cpxm_device( dvdcss, &stat ) != 0 )
+     {
+         free( cpxm_cache_addition );
+         return dvdcss->media_type;

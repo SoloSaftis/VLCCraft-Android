@@ -104,6 +104,9 @@ vlc_module_begin ()
     set_capability("spu decoder", 70)
     set_callbacks(InitSubtitleDec, EndSubtitleDec)
 
+#ifdef __ANDROID__
+    add_integer("avcodec-object-channels", 0, "Android object renderer output channels", NULL)
+#endif
     add_bool( "avcodec-dr", true, DR_TEXT, NULL )
     add_bool( "avcodec-corrupted", true, CORRUPTED_TEXT, CORRUPTED_LONGTEXT )
     add_obsolete_integer ( "avcodec-error-resilience" ) /* removed since 4.0.0 */

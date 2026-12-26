@@ -54,7 +54,7 @@
 #include <vlc_charset.h>
 #include <vlc_configuration.h>
 #include <vlc_spawn.h>
-#if defined(__linux__) && defined(HAVE_GETMNTENT_R)
+#if defined(__linux__) && !defined(__ANDROID__) && defined(HAVE_GETMNTENT_R)
 # define BLURAY_CAN_MOUNT 1
 # include <sys/mman.h>
 #endif
@@ -71,6 +71,9 @@
 #include <libbluray/bluray.h>
 #include <libbluray/bluray-version.h>
 #include <libbluray/keys.h>
+#ifdef __ANDROID__
+# include <libbluray/filesystem.h>
+#endif
 #include "bluray_menu.h"
 #include "bluray_feature.h"
 #include <libbluray/meta_data.h>
@@ -207,6 +210,8 @@ vlc_module_begin ()
     add_integer_with_range("bluray-hd-caching", 0, 0, 60000,
         N_("Direct HD Blu-ray caching (ms)"),
         N_("Use a separate read buffer for direct 720p or 1080p titles. Zero inherits disc caching."))
+    add_integer_with_range("bluray-angle", 1, 1, 9,
+        N_("Blu-ray angle"), N_("Camera angle for titles chosen without the disc menu."))
     add_string("bluray-region", ppsz_region_code[REGION_DEFAULT], BD_REGION_TEXT, BD_REGION_LONGTEXT)
         change_string_list(ppsz_region_code, ppsz_region_code_text)
 
@@ -1304,6 +1309,16 @@ static void retryDiscEdition(demux_t *demux, const char *database)
     } else
         msg_Dbg(demux, "Edition row file not created (error %lu)", GetLastError());
     free(row);
+}
+#endif
+
+#ifdef __ANDROID__
+/* The player reads discs in a USB drive itself. Keep this entry point in the
+ * static library, so that it can offer its reader to libbluray. */
+__attribute__((visibility("default"), used))
+BD_FILE_OPEN vlccraft_bluray_register_file(BD_FILE_OPEN p)
+{
+    return bd_register_file(p);
 }
 #endif
 
@@ -3257,6 +3272,15 @@ static int blurayReturnToMenu(demux_t *demux)
 /*****************************************************************************
  * bluraySetTitle: select new BD title
  *****************************************************************************/
+static void bluraySetAngle(demux_t *p_demux)
+{
+    /* libbluray keeps angle zero when the title has fewer angles. */
+    demux_sys_t *p_sys = p_demux->p_sys;
+    const int angle = var_InheritInteger(p_demux, "bluray-angle");
+    if (angle > 1)
+        bd_select_angle(p_sys->bluray, angle - 1);
+}
+
 static int bluraySetTitle(demux_t *p_demux, int i_title)
 {
     demux_sys_t *p_sys = p_demux->p_sys;
@@ -3288,6 +3312,7 @@ static int bluraySetTitle(demux_t *p_demux, int i_title)
 
         p_sys->direct_title = direct ? (unsigned)i_title : 0;
         if (direct) {
+            bluraySetAngle(p_demux);
             /* The top menu and its default audio PID belong to the previous
              * Java title. Let the core select audio for the new playlist. */
             bluray_esout_priv_t *out = container_of(p_sys->p_out, bluray_esout_priv_t, es_out);
@@ -3310,6 +3335,7 @@ static int bluraySetTitle(demux_t *p_demux, int i_title)
         msg_Err(p_demux, "cannot select bd title '%d'", i_title);
         return VLC_EGENERIC;
     }
+    bluraySetAngle(p_demux);
 
     return VLC_SUCCESS;
 }

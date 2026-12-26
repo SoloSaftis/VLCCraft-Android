@@ -1294,7 +1294,8 @@ input_thread_Events(input_thread_t *input_thread,
             vlc_player_destructor_AddJoinableInput(player, input);
             break;
         case INPUT_EVENT_VBI_PAGE:
-            input->teletext_page = event->vbi_page < 999 ? event->vbi_page : 100;
+            /* Only the decoder knows the destination of a navigation key. */
+            input->teletext_page = event->vbi_page < 999 ? event->vbi_page : 0;
             vlc_player_SendEvent(player, on_teletext_page_changed,
                                  input->teletext_page);
             break;

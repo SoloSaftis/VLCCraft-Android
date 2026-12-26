@@ -34,6 +34,9 @@
 #include <vlc_stream.h>
 #include <vlc_fs.h>
 #include <vlc_interrupt.h>
+#ifdef __ANDROID__
+# include "disc_pacing.h"
+#endif
 
 struct stream_ctrl
 {
@@ -75,6 +78,9 @@ typedef struct
     size_t       buffer_size;
     char        *buffer;
     size_t       seek_threshold;
+#ifdef __ANDROID__
+    struct disc_pacing disc;
+#endif
 
     struct stream_ctrl *controls;
 } stream_sys_t;
@@ -223,6 +229,24 @@ static void *Thread(void *data)
 
         assert(sys->buffer_size >= sys->buffer_length);
 
+#ifdef __ANDROID__
+        uint32_t rate = 0;
+        if (sys->disc.normal)
+        {
+            uint64_t unread = history < sys->buffer_length ? sys->buffer_length - history : 0;
+            rate = disc_rate(&sys->disc, unread);
+            if (!rate)
+            {
+                vlc_cond_wait(&sys->wait_space, &sys->lock);
+                continue;
+            }
+            if (vlc_tick_now() < sys->disc.next)
+            {
+                vlc_cond_timedwait(&sys->wait_space, &sys->lock, sys->disc.next);
+                continue;
+            }
+        }
+#endif
         size_t len = sys->buffer_size - sys->buffer_length;
         if (len == 0)
         {   /* Buffer is full */
@@ -245,7 +269,15 @@ static void *Thread(void *data)
         if (offset + len > sys->buffer_size)
             len = sys->buffer_size - offset;
 
+#ifdef __ANDROID__
+        if (rate && len > 65536) len = 65536;
+        vlc_tick_t started = rate ? vlc_tick_now() : 0;
+#endif
         ssize_t val = ThreadRead(stream, sys->buffer + offset, len);
+#ifdef __ANDROID__
+        if (rate && val > 0)
+            sys->disc.next = started + ((uint64_t) val * 1000000 + rate - 1) / rate;
+#endif
         if (val < 0)
             continue;
         if (val == 0)
@@ -274,6 +306,15 @@ static int Seek(stream_t *stream, uint64_t offset)
     stream_sys_t *sys = stream->p_sys;
 
     vlc_mutex_lock(&sys->lock);
+#ifdef __ANDROID__
+    if (sys->disc.normal && (offset < sys->buffer_offset ||
+            offset - sys->buffer_offset > sys->buffer_length))
+    {
+        sys->disc.sample = vlc_tick_now();
+        sys->disc.consumed = 0;
+        sys->eof = false;
+    }
+#endif
     sys->stream_offset = offset;
     sys->error = false;
     vlc_cond_signal(&sys->wait_space);
@@ -338,6 +379,10 @@ static ssize_t Read(stream_t *stream, void *buf, size_t buflen)
 
     memcpy(buf, sys->buffer + offset, copy);
     sys->stream_offset += copy;
+#ifdef __ANDROID__
+    if (sys->disc.normal)
+        disc_consumed(&sys->disc, copy, vlc_tick_now());
+#endif
     vlc_cond_signal(&sys->wait_space);
     vlc_mutex_unlock(&sys->lock);
     return copy;
@@ -473,6 +518,13 @@ static int Open(vlc_object_t *obj)
     sys->buffer_size = var_InheritInteger(obj, "prefetch-buffer-size") << 10u;
     sys->seek_threshold = var_InheritInteger(obj, "prefetch-seek-threshold");
     sys->controls = NULL;
+#ifdef __ANDROID__
+    int mode = var_InheritInteger(obj, "prefetch-optical");
+    sys->disc = mode ? disc_profile(mode == 2, vlc_tick_now()) : (struct disc_pacing){0};
+    if (mode)
+        msg_Info(stream, "Optical prefetch: %zu KiB, target 3 seconds, limit %u B/s",
+                 sys->buffer_size / 1024, sys->disc.maximum);
+#endif
 
     uint64_t size = stream_Size(stream->s);
     if (size > 0)
@@ -549,6 +601,10 @@ vlc_module_begin()
     set_description(N_("Stream prefetch filter"))
     set_callbacks(Open, Close)
 
+#ifdef __ANDROID__
+    add_integer("prefetch-optical", 0, "Optical pacing", "0 off, 1 Blu-ray, 2 DVD")
+        change_integer_range(0, 2)
+#endif
     add_integer("prefetch-buffer-size", 1 << 14, N_("Buffer size"),
                 N_("Prefetch buffer size (KiB)"))
         change_integer_range(4, 1 << 20)

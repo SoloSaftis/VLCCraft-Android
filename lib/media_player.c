@@ -803,7 +803,18 @@ libvlc_media_player_new( libvlc_instance_t *instance,
     var_Create (mp, "mute", VLC_VAR_BOOL);
     var_Create (mp, "volume", VLC_VAR_FLOAT);
     var_Create (mp, "corks", VLC_VAR_INTEGER);
+#ifdef __ANDROID__
+    /* Preserve the configured chain when the live equalizer changes. */
+    var_Create(mp, "audio-filter", VLC_VAR_STRING | VLC_VAR_DOINHERIT);
+    var_Create(mp, "craft-base-filters", VLC_VAR_STRING);
+    char *base_filters = var_GetString(mp, "audio-filter");
+    if (base_filters != NULL) {
+        var_SetString(mp, "craft-base-filters", base_filters);
+        free(base_filters);
+    }
+#else
     var_Create (mp, "audio-filter", VLC_VAR_STRING);
+#endif
     var_Create (mp, "role", VLC_VAR_STRING | VLC_VAR_DOINHERIT);
     var_Create (mp, "amem-data", VLC_VAR_ADDRESS);
     var_Create (mp, "amem-setup", VLC_VAR_ADDRESS);
@@ -1943,6 +1954,7 @@ void libvlc_media_player_navigate( libvlc_media_player_t* p_mi,
     {
         VLC_PLAYER_NAV_ACTIVATE, VLC_PLAYER_NAV_UP, VLC_PLAYER_NAV_DOWN,
         VLC_PLAYER_NAV_LEFT, VLC_PLAYER_NAV_RIGHT, VLC_PLAYER_NAV_POPUP,
+        VLC_PLAYER_NAV_MENU,
     };
 
     if( navigate >= sizeof(map) / sizeof(map[0]) )
@@ -1954,6 +1966,15 @@ void libvlc_media_player_navigate( libvlc_media_player_t* p_mi,
     vlc_player_Navigate(player, map[navigate]);
 
     vlc_player_Unlock(player);
+}
+
+bool libvlc_media_player_is_disc_menu(libvlc_media_player_t *p_mi)
+{
+    vlc_player_t *player = p_mi->player;
+    vlc_player_Lock(player);
+    bool visible = vlc_player_IsDiscMenuVisible(player);
+    vlc_player_Unlock(player);
+    return visible;
 }
 
 bool libvlc_media_player_can_pause(libvlc_media_player_t *p_mi)
@@ -2239,7 +2260,19 @@ int libvlc_media_player_set_equalizer( libvlc_media_player_t *p_mi, libvlc_equal
         var_SetFloat( p_mi, "equalizer-preamp", p_equalizer->f_preamp );
         var_SetString( p_mi, "equalizer-bands", bands );
     }
-    var_SetString( p_mi, "audio-filter", p_equalizer ? "equalizer" : "" );
+    const char *chain = p_equalizer ? "equalizer" : "";
+#ifdef __ANDROID__
+    char *base = var_GetNonEmptyString(p_mi, "craft-base-filters");
+    char *joined = NULL;
+    if (base != NULL) {
+        if (p_equalizer && asprintf(&joined, "equalizer:%s", base) < 0) {
+            free(base);
+            return -1;
+        }
+        chain = p_equalizer ? joined : base;
+    }
+#endif
+    var_SetString( p_mi, "audio-filter", chain );
 
     audio_output_t *p_aout = vlc_player_aout_Hold( p_mi->player );
     if( p_aout != NULL )
@@ -2250,9 +2283,13 @@ int libvlc_media_player_set_equalizer( libvlc_media_player_t *p_mi, libvlc_equal
             var_SetString( p_aout, "equalizer-bands", bands );
         }
 
-        var_SetString( p_aout, "audio-filter", p_equalizer ? "equalizer" : "" );
+        var_SetString( p_aout, "audio-filter", chain );
         aout_Release(p_aout);
     }
+#ifdef __ANDROID__
+    free(joined);
+    free(base);
+#endif
 
     return 0;
 }

@@ -1857,6 +1857,12 @@ static void ControlRelease( int i_type, const input_control_param_t *p_param )
     case INPUT_CONTROL_RESTART_ES:
         vlc_es_id_Release( p_param->id );
         break;
+    case INPUT_CONTROL_SET_VBI_PAGE:
+        vlc_es_id_Release( p_param->vbi_page.id );
+        break;
+    case INPUT_CONTROL_SET_VBI_TRANSPARENCY:
+        vlc_es_id_Release( p_param->vbi_transparency.id );
+        break;
     case INPUT_CONTROL_SET_ES_LIST:
     {
         for (size_t i = 0; ; i++)

@@ -25,6 +25,23 @@ The bundled script finds vlccraft.exe one folder above it. For MSIX, use the ins
 
 Try asking the client to check `vlccraft_connection`, open a movie by absolute path, list its audio tracks and select the matching track. For discs, `vlccraft_disc` plays a DVD, Blu-ray, Audio CD, Video CD or DVD-Audio from the permitted drive; `{"mode":"direct"}` skips the menus of a DVD or Blu-ray. `vlccraft_bluray` opens menus by default. Pass `{"mode":"movie"}` to play the main title selected by libbluray without menus for this item. Use menus for episode selection or alternate cuts. For navigation use `vlccraft_titles`, `vlccraft_title` with a zero-based value, and `vlccraft_chapters`. Use `vlccraft_key` for disc-menu, nav-up, nav-down, nav-left, nav-right and nav-activate. Available disc information depends on the authored media and local runtime.
 
+## Control an Android TV
+
+VLCCraft for Android TV can accept the same commands. On the TV open Settings, Network, Remote control and turn on **Allow control from this network**. It is off by default. Then start this server with the address and token that the TV shows:
+
+```json
+"env": {
+  "VLCCRAFT_REMOTE": "10.0.0.5:47821",
+  "VLCCRAFT_TOKEN": "the token shown on the TV"
+}
+```
+
+* The TV answers only while VLCCraft is on screen, only to private network addresses, and only to signed requests. The token itself is never sent, and recorded requests cannot be repeated. The commands and answers are not encrypted, so others on the network could read titles.
+* `vlccraft_add` and `vlccraft_enqueue` take an http, https or rtsp address without a login instead of a local file. The TV refuses files, content of other apps and addresses with a login.
+* Recording, snapshots and bookmarks need both `VLCCRAFT_ALLOW_WRITES=1` here and **Allow saving files** on the TV. They stay on the TV.
+* Open a disc on the TV itself. `vlccraft_disc` and `vlccraft_bluray` then return to its menu. Fullscreen is always on, AI upscaling is not available, and full screen or wallpaper actions are refused.
+* `vlccraft_logout` only disconnects. `vlccraft_quit` closes VLCCraft on the TV.
+
 ## Picture quality and AI upscaling
 
 `vlccraft_quality` returns three lines. `status` is `surface|source size → shown size|upscaled size|engine|state`, where state is `active`, `starting`, `fallback` or `standard` and the middle fields are empty when nothing is upscaled; it is `none` when no video is shown. `mode` is the upscaling mode. `question` is `pending` while the player asks whether to keep an upscaler that is too slow, and `pending, lighter step offered` when that question also has the "Use lighter upscaling" button.

@@ -656,6 +656,7 @@ AWindowHandler_new(vlc_object_t *obj, vlc_window_t *wnd, awh_events_t *p_events)
 {
 #define AWINDOW_REGISTER_FLAGS_SUCCESS 0x1
 #define AWINDOW_REGISTER_FLAGS_HAS_VIDEO_LAYOUT_LISTENER 0x2
+#define AWINDOW_REGISTER_FLAGS_DIRECT_SURFACE 0x4
 
     AWindowHandler *p_awh;
     JNIEnv *p_env;
@@ -728,6 +729,8 @@ AWindowHandler_new(vlc_object_t *obj, vlc_window_t *wnd, awh_events_t *p_events)
             p_awh->b_has_ndk_air_api, p_awh->b_has_ndk_asc_api);
 
     p_awh->capabilities = 0;
+    if (wnd && (flags & AWINDOW_REGISTER_FLAGS_DIRECT_SURFACE))
+        p_awh->capabilities |= AWH_CAPS_DIRECT_SURFACE;
 
     if (wnd && flags & AWINDOW_REGISTER_FLAGS_HAS_VIDEO_LAYOUT_LISTENER)
         p_awh->capabilities |= AWH_CAPS_SET_VIDEO_LAYOUT;

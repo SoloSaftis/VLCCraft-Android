@@ -840,20 +840,23 @@ AudioTrack_Create( JNIEnv *env, aout_stream_t *stream,
             vlc_assert_unreachable();
     }
 
+    /* A rejected candidate may have raised a Java exception. It must not
+     * leave a successful retry in the writer's permanent error state. */
+    p_sys->b_error = false;
+    p_sys->b_audiotrack_exception = false;
     i_min_buffer_size = JNI_AT_CALL_STATIC_INT( getMinBufferSize, i_rate,
                                                 i_channel_config, i_format );
-    if( i_min_buffer_size <= 0 )
+    if( CHECK_AT_EXCEPTION("getMinBufferSize") || i_min_buffer_size <= 0 )
     {
         msg_Warn( stream, "getMinBufferSize returned an invalid size" ) ;
         return -1;
     }
-    i_size = i_min_buffer_size * 2;
-
-    /* Clip the buffer size to a maximum safe size since audiotrack init will
-     * fail of the requested size is too big. */
-    const int i_max_size = US_TO_BYTES( AUDIOTRACK_MAX_BUFFER_US );
-    if( i_size > i_max_size )
-        i_size = i_max_size;
+    /* Use the negotiated carrier geometry. Never wrap a large minimum or
+     * ask AudioTrack to allocate less than its own minimum. */
+    const size_t limit = US_TO_BYTES(AUDIOTRACK_MAX_BUFFER_US);
+    if ((size_t)i_min_buffer_size > limit)
+        return -1;
+    i_size = (int)__MIN((int64_t)i_min_buffer_size * 2, __MIN(limit, INT32_MAX));
 
     /* create AudioTrack object */
     if( AudioTrack_New( env, stream, i_rate, i_channel_config,
@@ -1304,50 +1307,36 @@ AudioTrack_Thread( void *p_data )
 static int
 ConvertFromIEC61937( aout_stream_t *stream, block_t *p_buffer )
 {
-    /* This function is only used for Android API 23 when AudioTrack is
-     * configured with ENCODING_ AC3/E_AC3/DTS. In that case, only the codec
-     * data is needed (without the IEC61937 encapsulation). This function
-     * recovers the codec data from an EC61937 frame. It is the opposite of the
-     * code found in converter/tospdif.c. We could also request VLC core to
-     * send us the codec data directly, but in that case, we wouldn't benefit
-     * from the eac3 block merger of tospdif.c. */
-
-    VLC_UNUSED( stream );
-    uint8_t i_length_mul;
-
-    if( p_buffer->i_buffer < 6 )
+    /* tospdif writes SPDIFB for codec-native AudioTrack. Its big-endian
+     * payload already has the correct byte order, including merged E-AC-3.
+     * TrueHD MAT and DTS-HD type IV are carrier-only, never raw payloads. */
+    VLC_UNUSED(stream);
+    const uint8_t *data = p_buffer->p_buffer;
+    if (p_buffer->i_buffer < 8 || GetWBE(data) != 0xf872 ||
+        GetWBE(data + 2) != 0x4e1f)
         return -1;
 
-    switch( GetWBE( &p_buffer->p_buffer[4] ) & 0xFF )
+    size_t length = GetWBE(data + 6);
+    switch (GetWBE(data + 4) & 0xff)
     {
-        case 0x01: /* IEC61937_AC3 */
-            i_length_mul = 8;
+        case 0x01: /* AC-3 */
+        case 0x0b: /* DTS I */
+        case 0x0c: /* DTS II */
+        case 0x0d: /* DTS III */
+            if (length % 8 != 0)
+                return -1;
+            length /= 8;
             break;
-        case 0x15: /* IEC61937_EAC3 */
-            i_length_mul = 1;
-            break;
-        case 0x0B: /* IEC61937_DTS1 */
-        case 0x0C: /* IEC61937_DTS2 */
-        case 0x0D: /* IEC61937_DTS3 */
-            i_length_mul = 8;
-            break;
-        case 0x11: /* IEC61937_DTSHD */
-            i_length_mul = 1;
+        case 0x15: /* E-AC-3 length is already in bytes */
             break;
         default:
-            vlc_assert_unreachable();
+            return -1;
     }
-    uint16_t i_length = GetWBE( &p_buffer->p_buffer[6] );
-    if( i_length == 0 )
+    if (length == 0 || length > p_buffer->i_buffer - 8)
         return -1;
 
-    i_length /= i_length_mul;
-    if( i_length > p_buffer->i_buffer - 8 )
-        return -1;
-
-    p_buffer->p_buffer += 8; /* SPDIF_HEADER_SIZE */
-    p_buffer->i_buffer = i_length;
-
+    p_buffer->p_buffer += 8;
+    p_buffer->i_buffer = length;
     return 0;
 }
 
@@ -1357,8 +1346,12 @@ Play( aout_stream_t *stream, block_t *p_buffer, vlc_tick_t i_date )
     JNIEnv *env = NULL;
     aout_sys_t *p_sys = stream->sys;
 
-    if( p_sys->b_passthrough && p_sys->fmt.i_format == VLC_CODEC_SPDIFB
-     && ConvertFromIEC61937( stream, p_buffer ) != 0 )
+    /* The IEC writer consumes whole native-endian shorts. A dangling
+     * byte would keep its queue stuck forever on a zero-length write. */
+    if (p_sys->b_passthrough &&
+        (p_sys->fmt.i_format == VLC_CODEC_SPDIFB
+         ? ConvertFromIEC61937(stream, p_buffer) != 0
+         : p_buffer->i_buffer < 8 || p_buffer->i_buffer % p_sys->fmt.i_bytes_per_frame != 0))
     {
         block_Release(p_buffer);
         return;
@@ -1410,6 +1403,7 @@ Pause( aout_stream_t *stream, bool b_pause, vlc_tick_t i_date )
         p_sys->b_thread_paused = false;
         JNI_AT_CALL_VOID( play );
         CHECK_AT_EXCEPTION( "play" );
+        vlc_cond_signal(&p_sys->thread_cond);
     }
 
 bailout:
@@ -1548,26 +1542,21 @@ static int GetPassthroughFmt( bool compat, audio_sample_format_t *fmt, int *at_f
         {
             case VLC_CODEC_TRUEHD:
             case VLC_CODEC_MLP:
+            case VLC_CODEC_DTSHD:
+                /* HBR carries eight 16-bit words per 192 kHz sample. */
                 fmt->i_rate = 192000;
                 fmt->i_bytes_per_frame = 16;
-
-                /* AudioFormat.ENCODING_IEC61937 documentation says that the
-                 * channel layout must be stereo. Well, not for TrueHD
-                 * apparently */
                 fmt->i_physical_channels = AOUT_CHANS_7_1;
                 break;
             case VLC_CODEC_DTS:
                 fmt->i_bytes_per_frame = 4;
                 fmt->i_physical_channels = AOUT_CHANS_STEREO;
                 break;
-            case VLC_CODEC_DTSHD:
-                fmt->i_bytes_per_frame = 4;
-                fmt->i_physical_channels = AOUT_CHANS_STEREO;
-                fmt->i_rate = 192000;
-                fmt->i_bytes_per_frame = 16;
-                break;
             case VLC_CODEC_EAC3:
-                fmt->i_rate = 192000;
+                if (fmt->i_rate != 48000 && fmt->i_rate != 44100 && fmt->i_rate != 32000)
+                    return VLC_EGENERIC;
+                fmt->i_rate *= 4;
+                /* fall through */
             case VLC_CODEC_A52:
                 fmt->i_physical_channels = AOUT_CHANS_STEREO;
                 fmt->i_bytes_per_frame = 4;
@@ -1599,32 +1588,58 @@ StartPassthrough( JNIEnv *env, aout_stream_t *stream )
 {
     aout_sys_t *p_sys = stream->sys;
 
-    /* Try ENCODING_IEC61937 first, then fallback to ENCODING_[AC3|DTS|...] */
-    unsigned nb_fmt = jfields.AudioFormat.has_ENCODING_IEC61937 ? 2 : 1;
+    /* Let Android route Dolby bitstreams by codec when requested. Keep
+     * IEC61937 available for devices without direct Dolby AudioTrack output. */
+    bool native_dolby = (p_sys->fmt.i_format == VLC_CODEC_A52 ||
+                         p_sys->fmt.i_format == VLC_CODEC_EAC3) &&
+                        var_InheritBool(stream, "audiotrack-native-dolby");
+    const audio_sample_format_t input = p_sys->fmt;
+    /* The Google TV Streamer can accept IEC 61937 yet output silent DTS.
+     * On this route let VLC retry a supported DTS core, then decode to PCM,
+     * instead of treating successful IEC construction as audible output. */
+    const bool native_dts_only = (input.i_format == VLC_CODEC_DTS ||
+                                  input.i_format == VLC_CODEC_DTSHD) &&
+                                 var_InheritBool(stream, "audiotrack-native-dts-only");
+    if (native_dts_only && input.i_format == VLC_CODEC_DTSHD)
+        return VLC_EGENERIC;
+
+    unsigned nb_fmt = !native_dts_only && jfields.AudioFormat.has_ENCODING_IEC61937 ? 2 : 1;
     int i_ret;
     for( unsigned i = 0; i < nb_fmt; ++i )
     {
         int i_at_format;
-        bool compat = i == 1;
-        audio_sample_format_t fmt = p_sys->fmt;
+        bool compat = (native_dts_only || native_dolby) ? i == 0 : i == 1;
+        audio_sample_format_t fmt = input;
+        if (GetPassthroughFmt(compat, &fmt, &i_at_format) != VLC_SUCCESS)
+            continue;
 
-        i_ret = GetPassthroughFmt( compat, &fmt, &i_at_format );
-        if( i_ret != VLC_SUCCESS )
-            return i_ret;
-
+        p_sys->fmt = fmt;
         p_sys->b_passthrough = true;
         i_ret = AudioTrack_Create( env, stream, fmt.i_rate, i_at_format,
                                    fmt.i_physical_channels );
 
         if( i_ret == VLC_SUCCESS )
         {
-            msg_Dbg( stream, "Using passthrough format: %d", i_at_format );
+            /* Some devices accept the constructor but reject play(). Try
+             * the next transport before publishing the stream to the core. */
+            JNI_AT_CALL_VOID(play);
+            if (CHECK_AT_EXCEPTION("play"))
+            {
+                JNI_AT_CALL_VOID(release);
+                CHECK_AT_EXCEPTION("release");
+                (*env)->DeleteGlobalRef(env, p_sys->p_audiotrack);
+                p_sys->p_audiotrack = NULL;
+                continue;
+            }
+            msg_Dbg(stream, "Using passthrough format: %d (%s, %u Hz, %u channels)",
+                    i_at_format, fmt.i_format == VLC_CODEC_SPDIFL ? "IEC 61937" : "native",
+                    fmt.i_rate, fmt.i_channels);
             p_sys->i_chans_to_reorder = 0;
-            p_sys->fmt = fmt;
             return VLC_SUCCESS;
         }
     }
 
+    p_sys->fmt = input;
     p_sys->b_passthrough = false;
     msg_Warn( stream, "SPDIF configuration failed" );
     return VLC_EGENERIC;
@@ -1801,7 +1816,8 @@ Start( aout_stream_t *stream, audio_sample_format_t *restrict p_fmt,
     if( !( env = GET_ENV() ) )
         return VLC_EGENERIC;
 
-    AudioTrack_InitJNI(VLC_OBJECT(stream));
+    if (AudioTrack_InitJNI(VLC_OBJECT(stream)) != VLC_SUCCESS)
+        return VLC_EGENERIC;
 
     aout_sys_t *p_sys = stream->sys = calloc( 1, sizeof (aout_sys_t) );
 
@@ -1828,6 +1844,10 @@ Start( aout_stream_t *stream, audio_sample_format_t *restrict p_fmt,
         aout_FormatPrepare(&p_sys->fmt);
     }
 
+    /* Some Android TV mixers collapse float surround to a two-channel sink. */
+    if (AOUT_FMT_LINEAR(&p_sys->fmt) && aout_FormatNbChannels(&p_sys->fmt) > 2 &&
+        var_InheritBool(stream, "audiotrack-surround-pcm16"))
+        p_sys->fmt.i_format = VLC_CODEC_S16N;
     if( AOUT_FMT_LINEAR( &p_sys->fmt ) )
         i_ret = StartPCM( env, stream, i_max_channels );
     else if( b_try_passthrough )
@@ -1906,8 +1926,12 @@ Start( aout_stream_t *stream, audio_sample_format_t *restrict p_fmt,
         goto error;
     }
 
-    JNI_AT_CALL_VOID( play );
-    CHECK_AT_EXCEPTION( "play" );
+    if (!p_sys->b_passthrough)
+    {
+        JNI_AT_CALL_VOID(play);
+        if (CHECK_AT_EXCEPTION("play"))
+            goto error;
+    }
 
     *p_fmt = p_sys->fmt;
 
@@ -1934,6 +1958,10 @@ vlc_module_begin ()
 
     set_subcategory(SUBCAT_AUDIO_AOUT)
 
+    add_bool("audiotrack-native-dolby", false, "Prefer native AudioTrack Dolby formats", NULL)
+    add_bool("audiotrack-surround-pcm16", false, "Prefer 16-bit multichannel PCM", NULL)
+        change_private()
+    add_bool("audiotrack-native-dts-only", false, "Use only native AudioTrack for DTS passthrough", NULL)
     set_capability("aout android stream", 180)
     set_callback(Start)
 vlc_module_end ()

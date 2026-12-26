@@ -143,6 +143,8 @@ union mc_api_args
         bool b_adaptive_playback;
         bool b_low_latency;
         struct mc_video_color_info color;
+        bool b_hdr_static;
+        uint8_t hdr_static[25]; /* CTA-861.3 type 1, little-endian */
     } video;
     struct
     {

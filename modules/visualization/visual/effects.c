@@ -47,6 +47,15 @@
 
 #define LOG_OFFSET 0.1
 
+/* The FFT conversion loops use signed counts of interleaved FL32 samples. */
+static bool valid_samples(const visual_effect_t *effect, const block_t *block)
+{
+    const int channels = effect->i_nb_chans;
+    return channels > 0 && block->p_buffer != NULL &&
+           block->i_nb_samples <= INT32_MAX / (unsigned)channels &&
+           block->i_nb_samples <= block->i_buffer / sizeof(float) / channels;
+}
+
 /*****************************************************************************
  * dummy_Run
  *****************************************************************************/
@@ -120,6 +129,8 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     int16_t  *p_buffs;                    /* int16_t converted buffer */
     int16_t  *p_s16_buff;                 /* int16_t converted buffer */
 
+    if (!valid_samples(p_effect, p_buffer))
+        return -1;
     if (!p_buffer->i_nb_samples) {
         msg_Err(p_aout, "no samples yet");
         return -1;
@@ -134,6 +145,13 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
 
         p_data->peaks = calloc( 80, sizeof(int) );
         p_data->prev_heights = calloc( 80, sizeof(int) );
+        if (!p_data->peaks || !p_data->prev_heights) {
+            free(p_data->peaks);
+            free(p_data->prev_heights);
+            free(p_data);
+            p_effect->p_data = NULL;
+            return -1;
+        }
 
         p_data->i_prev_nb_samples = 0;
         p_data->p_prev_s16_buff = NULL;
@@ -150,9 +168,11 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         p_data->p_prev_s16_buff = vlc_alloc( p_buffer->i_nb_samples *
                                              p_effect->i_nb_chans,
                                              sizeof(int16_t));
-        p_data->i_prev_nb_samples = p_buffer->i_nb_samples;
-        if( !p_data->p_prev_s16_buff )
+        if( !p_data->p_prev_s16_buff ) {
+            p_data->i_prev_nb_samples = 0;
             return -1;
+        }
+        p_data->i_prev_nb_samples = p_buffer->i_nb_samples;
     }
     p_buffs = p_s16_buff = p_data->p_prev_s16_buff;
 
@@ -217,12 +237,21 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     for( i = 0; i< FFT_BUFFER_SIZE ; i++ )
     {
         /* Scale the output between 0 and UINT16MAX */
-        p_dest[i] = p_output[i] * UINT16_MAX / FFT_SCALING_VALUE;
+        /* Asymmetric signed PCM can put a full-scale bin just above unity. */
+        const float scaled = p_output[i] * UINT16_MAX / (float)FFT_SCALING_VALUE;
+        p_dest[i] = (uint16_t)fminf(UINT16_MAX, scaled);
     }
 
     /* Compute the horizontal position of the first band */
     i_band_width = floor( p_effect->i_width / i_nb_bands);
     i_start = ( p_effect->i_width - i_band_width * i_nb_bands ) / 2;
+#ifdef __ANDROID__
+    const float scale = p_effect->i_height / 400.f;
+#else
+    const float scale = 1.f;
+#endif
+    const int decay = (int)(BAR_DECREASE_SPEED * scale);
+    const int fall = (int)(PEAK_SPEED * scale);
 
     for ( i = 0 ; i < i_nb_bands ;i++)
     {
@@ -237,8 +266,8 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         if( y != 0 )
         {
             height[i] = log( y + LOG_OFFSET ) * 30;
-            if( height[i] > 380 )
-                height[i] = 380;
+            height[i] = (int)(__MIN(height[i], 380) * scale);
+            height[i] = __MIN(height[i], p_effect->i_height - 4);
         }
         else
             height[ i ] = 0;
@@ -251,7 +280,7 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         }
         else if( peaks[i] > 0 )
         {
-            peaks[i] -= PEAK_SPEED;
+            peaks[i] -= fall;
             if( peaks[i] < height[i] )
             {
                 peaks[i] = height[i];
@@ -263,18 +292,16 @@ static int spectrum_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         }
 
         /* Decrease the bars if needed */
-        if( height[i] <= prev_heights[i] - BAR_DECREASE_SPEED )
+        if( height[i] <= prev_heights[i] - decay )
         {
             height[i] = prev_heights[i];
-            height[i] -= BAR_DECREASE_SPEED;
+            height[i] -= decay;
         }
         prev_heights[i] = height[i];
 
         if( peaks[i] > 0 && i_peak )
         {
-            if( peaks[i] >= p_effect->i_height )
-                peaks[i] = p_effect->i_height - 2;
-            i_line = peaks[i];
+            i_line = __MIN(peaks[i], p_effect->i_height - 4);
 
             for( j = 0; j < i_band_width - 1; j++ )
             {
@@ -461,6 +488,8 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     int16_t  *p_buffs;                    /* int16_t converted buffer */
     int16_t  *p_s16_buff;                /* int16_t converted buffer */
 
+    if (!valid_samples(p_effect, p_buffer))
+        return -1;
     if (!p_buffer->i_nb_samples) {
         msg_Err(p_aout, "no samples yet");
         return -1;
@@ -493,9 +522,11 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         p_data->p_prev_s16_buff = vlc_alloc( p_buffer->i_nb_samples *
                                              p_effect->i_nb_chans,
                                              sizeof(int16_t));
-        p_data->i_prev_nb_samples = p_buffer->i_nb_samples;
-        if( !p_data->p_prev_s16_buff )
+        if( !p_data->p_prev_s16_buff ) {
+            p_data->i_prev_nb_samples = 0;
             return -1;
+        }
+        p_data->i_prev_nb_samples = p_buffer->i_nb_samples;
     }
     p_buffs = p_s16_buff = p_data->p_prev_s16_buff;
 
@@ -511,6 +542,22 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     i_extra_width  = var_InheritInteger( p_aout, "spect-peak-width" );
     i_peak_height  = var_InheritInteger( p_aout, "spect-peak-height" );
     color1         = var_InheritInteger( p_aout, "spect-color" );
+
+    // Keep both the radial drawing and the optional three-line peak inside I420.
+    const int radius_limit = __MIN(p_effect->i_width, p_effect->i_height) / 2 - 1;
+    i_sections = VLC_CLIP(i_sections, 1, 360);
+    i_extra_width = VLC_CLIP(i_extra_width, 0, 360);
+    i_separ = VLC_CLIP(i_separ, 0, p_effect->i_width);
+    i_rad = VLC_CLIP(i_rad, 0, radius_limit - 1);
+    i_amp = VLC_CLIP(i_amp, 1, radius_limit);
+    i_peak_height = VLC_CLIP(i_peak_height, 1, radius_limit);
+#ifdef __ANDROID__
+    const float scale = radius_limit / 199.f;
+    i_rad = __MIN((int)(i_rad * scale), radius_limit - 1);
+    i_peak_height = __MIN((int)(i_peak_height * scale), radius_limit);
+    i_amp = __MIN((int)(i_amp * scale), radius_limit);
+#endif
+    i_peak_height = __MIN(i_peak_height, radius_limit - i_rad);
 
     if( i_80_bands != 0)
     {
@@ -622,9 +669,7 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         {
         if( peaks[i] > 0 && i_peak )
         {
-            if( peaks[i] >= p_effect->i_height )
-                peaks[i] = p_effect->i_height - 2;
-            i_line = peaks[i];
+            i_line = __MIN(peaks[i], p_effect->i_height - 4);
 
             for( j = 0 ; j< i_band_width - i_separ; j++)
             {
@@ -668,10 +713,8 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
                }
             }
         }
-        if(height[i] * i_amp > p_effect->i_height)
-            height[i] = floor(p_effect->i_height / i_amp );
-
-        for(i_line = 0 ; i_line < i_amp * height[i]; i_line ++ )
+        const int bar = __MIN(i_amp * height[i], p_effect->i_height - 2);
+        for(i_line = 0 ; i_line < bar; i_line ++ )
         {
             for( j = 0 ; j< i_band_width - i_separ ; j++)
             {
@@ -714,9 +757,7 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
 
     band_sep_angle = 360.0 / i_nb_bands;
     section_sep_angle = 360.0 / i_sections;
-    if( i_peak_height < 1 )
-        i_peak_height = 1;
-    max_band_length = p_effect->i_height / 2 - ( i_rad + i_peak_height + 1 );
+    max_band_length = radius_limit - i_peak_height;
 
     i_band_width = floor( 360 / i_nb_bands - i_separ );
     if( i_band_width < 1 )
@@ -728,9 +769,7 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         /* DO A PEAK */
         if( peaks[i] > 0 && i_peak )
         {
-            if( peaks[i] >= p_effect->i_height )
-                peaks[i] = p_effect->i_height - 2;
-            i_line = peaks[i];
+            i_line = __MIN(peaks[i], max_band_length - i_rad);
 
             /* circular line pattern(so color blend is more visible) */
             for( j = 0 ; j < i_peak_height ; j++ )
@@ -776,8 +815,11 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
             }
         }
 
-        if( (height[i] * i_amp) > p_effect->i_height )
-            height[i] = floor( p_effect->i_height / i_amp );
+#ifdef __ANDROID__
+        const int band_length = height[i] * i_amp;
+#else
+        const int band_length = height[i];
+#endif
 
         /* DO BASE OF BAND (mostly makes a circle) */
         if( i_show_base != 0 )
@@ -829,7 +871,7 @@ static int spectrometer_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
 
             for( k = (i_rad+1) ; k < max_band_length ; k++ )
             {
-                if( (k-i_rad) > height[i] )
+                if( (k-i_rad) > band_length )
                     break;/* uhh.. */
 
                 x = xx;
@@ -896,6 +938,8 @@ static int scope_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
 
     if (p_buffer->i_nb_samples == 0)
         return 0;
+    if (!valid_samples(p_effect, p_buffer))
+        return -1;
 
     const float *samples = (const float *)p_buffer->p_buffer;
     const int channels[] = { p_effect->i_idx_left, p_effect->i_idx_right };
@@ -932,25 +976,15 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     float i_value_l = 0;
     float i_value_r = 0;
 
-    /* Compute the peak values */
-    for ( unsigned i = 0 ; i < p_buffer->i_nb_samples; i++ )
+    const int channels = p_effect->i_nb_chans;
+    if (!valid_samples(p_effect, p_buffer))
+        return -1;
+    const float *sample = (const float *)p_buffer->p_buffer;
+    for (unsigned i = 0; i < p_buffer->i_nb_samples; ++i, sample += channels)
     {
-        const float *p_sample = (float *)p_buffer->p_buffer;
-        float ch;
-
-        ch = p_sample[p_effect->i_idx_left] * 256;
-        if (ch > i_value_l)
-            i_value_l = ch;
-
-        ch = p_sample[p_effect->i_idx_right] * 256;
-        if (ch > i_value_r)
-            i_value_r = ch;
-
-        p_sample += p_effect->i_nb_chans;
+        i_value_l = fmaxf(i_value_l, fabsf(sample[p_effect->i_idx_left]) * 256);
+        i_value_r = fmaxf(i_value_r, fabsf(sample[p_effect->i_idx_right]) * 256);
     }
-
-    i_value_l = fabsf(i_value_l);
-    i_value_r = fabsf(i_value_r);
 
     /* Stay under maximum value admitted */
     if ( i_value_l > 200 * M_PI_2 )
@@ -964,6 +998,7 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     {
         /* Allocate memory to save hand positions */
         p_effect->p_data = vlc_alloc( 2, sizeof(float) );
+        if (!p_effect->p_data) return -1;
         i_value = p_effect->p_data;
         i_value[0] = i_value_l;
         i_value[1] = i_value_r;
@@ -989,20 +1024,29 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     float teta;
     float teta_grad;
 
-    const int baseline_y = p_effect->i_height / 2 + 75;
-    int start_x = p_effect->i_width / 2 - 120; /* i_width.min = 532 (visual.c) */
+#ifdef __ANDROID__
+    const float scale = fminf(p_effect->i_width / 532.f, p_effect->i_height / 320.f);
+#else
+    const float scale = 1.f;
+#endif
+    const int baseline_y = p_effect->i_height / 2 + (int)(75 * scale);
+    const int radius = (int)(150 * scale);
+    const int spacing = (int)(120 * scale);
 
     for ( int j = 0; j < 2; j++ )
     {
+        const int center = p_effect->i_width / 2 + (2*j - 1)*spacing;
         /* Draw the two scales */
         int k = 0;
         teta_grad = GRAD_ANGLE_MIN;
-        for ( teta = -M_PI_4; teta <= M_PI_4; teta = teta + 0.003 )
+        for ( teta = -M_PI_4; teta <= M_PI_4; teta += 0.003f / scale )
         {
-            for ( unsigned i = 140; i <= 150; i++ )
+            for ( int i = (int)(140 * scale); i <= radius; i++ )
             {
                 y = baseline_y - i * cos(teta);
-                x = i * sin(teta) + start_x + 240 * j;
+                x = i * sin(teta) + center;
+                if ((unsigned)x >= (unsigned)p_effect->i_width ||
+                    (unsigned)y >= (unsigned)p_effect->i_height) continue;
                 /* Compute the last color for the gradation */
                 if (teta >= teta_grad + GRAD_INCR && teta_grad <= GRAD_ANGLE_MAX)
                 {
@@ -1023,10 +1067,12 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
 
         /* Draw the two hands */
         teta = (float)i_value[j] / 200 - M_PI_4;
-        for ( int i = 0; i <= 150; i++ )
+        for ( int i = 0; i <= radius; i++ )
         {
             y = baseline_y - i * cos(teta);
-            x = i * sin(teta) + start_x + 240 * j;
+            x = i * sin(teta) + center;
+            if ((unsigned)x >= (unsigned)p_effect->i_width ||
+                (unsigned)y >= (unsigned)p_effect->i_height) continue;
             *(p_picture->p[0].p_pixels +
                     y * p_picture->p[0].i_pitch
                     + x ) = 0xAD;
@@ -1039,12 +1085,14 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
         }
 
         /* Draw the hand bases */
-        for ( teta = -M_PI_2; teta <= M_PI_2 + 0.01; teta = teta + 0.003 )
+        for ( teta = -M_PI_2; teta <= M_PI_2 + 0.01; teta += 0.003f / scale )
         {
-            for ( int i = 0; i < 10; i++ )
+            for ( int i = 0; i < 10 * scale; i++ )
             {
                 y = baseline_y - i * cos(teta);
-                x = i * sin(teta) + start_x + 240 * j;
+                x = i * sin(teta) + center;
+                if ((unsigned)x >= (unsigned)p_effect->i_width ||
+                    (unsigned)y >= (unsigned)p_effect->i_height) continue;
                 *(p_picture->p[0].p_pixels +
                         y * p_picture->p[0].i_pitch
                         + x ) = 0xFF;
@@ -1062,12 +1110,53 @@ static int vuMeter_Run(visual_effect_t * p_effect, vlc_object_t *p_aout,
     return 0;
 }
 
+#ifdef __ANDROID__
+# include "android_scenes.h"
+#endif
+
 /* Table of effects */
 const struct visual_cb_t effectv[] = {
     { "scope",        scope_Run,        dummy_Free        },
-    { "vuMeter",      vuMeter_Run,      dummy_Free        },
+    { "vuMeter",      vuMeter_Run,      free              },
     { "spectrum",     spectrum_Run,     spectrum_Free     },
     { "spectrometer", spectrometer_Run, spectrometer_Free },
+#ifdef __ANDROID__
+    { "orbit",        orbit_Run,        tv_free           },
+    { "neon",         neon_Run,         tv_free           },
+    { "silk",         silk_Run,         tv_free           },
+    { "prism",        prism_Run,        tv_free           },
+    { "depth",        depth_Run,        tv_free           },
+    { "plasma",       plasma_Run,       tv_free           },
+#endif
     { "dummy",        dummy_Run,        dummy_Free        },
 };
 const unsigned effectc = sizeof (effectv) / sizeof (effectv[0]);
+
+#ifdef __ANDROID__
+#include <sys/socket.h>
+/* Analysis only. Never wait for the display, or copy a video frame on the audio thread. */
+void craft_levels(visual_effect_t *effect, const block_t *block, int fd)
+{
+    tv_scene *s = tv_analyse(effect, block);
+    if (!s || !block->i_nb_samples) return;
+    float a[90] = {0};
+    for (int i = 0; i < 24; ++i)
+        a[i] = sqrtf(s->bands[i] / s->peak);
+    const int channels = effect->i_nb_chans;
+    const float *pcm = (const float *)block->p_buffer;
+    for (unsigned i = 0; i < block->i_nb_samples; i++) {
+        for (int j = 0; j < 2; j++) {
+            float level = fabsf(pcm[(size_t)i * channels + (channels > 1 ? j : 0)]);
+            a[24+j] = fmaxf(a[24+j], fminf(1, level));
+        }
+    }
+    for (int i = 0; i < 64; ++i)
+        a[26+i] = s->pcm[i * FFT_BUFFER_SIZE / 64] / 32768.f;
+    send(fd, a, sizeof(a), MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+void craft_release(visual_effect_t *effect)
+{
+    tv_free(effect->p_data);
+}
+#endif

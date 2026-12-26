@@ -841,7 +841,7 @@ vlc_player_SelectTeletextPage(vlc_player_t *player, unsigned page)
         return;
     input_ControlPush(input->thread, INPUT_CONTROL_SET_VBI_PAGE,
         &(input_control_param_t) {
-            .vbi_page.id = input->teletext_source->t.es_id,
+            .vbi_page.id = vlc_es_id_Hold(input->teletext_source->t.es_id),
             .vbi_page.page = page,
     });
 }
@@ -855,7 +855,7 @@ vlc_player_SetTeletextTransparency(vlc_player_t *player, bool enabled)
 
     input_ControlPush(input->thread, INPUT_CONTROL_SET_VBI_TRANSPARENCY,
         &(input_control_param_t) {
-            .vbi_transparency.id = input->teletext_source->t.es_id,
+            .vbi_transparency.id = vlc_es_id_Hold(input->teletext_source->t.es_id),
             .vbi_transparency.enabled = enabled,
     });
 }
@@ -1871,6 +1871,13 @@ vlc_player_Navigate(vlc_player_t *player, enum vlc_player_nav nav)
             vlc_assert_unreachable();
     }
     input_ControlPushHelper(input->thread, control, NULL);
+}
+
+bool
+vlc_player_IsDiscMenuVisible(vlc_player_t *player)
+{
+    return vlc_player_get_input_locked(player) &&
+           input_resource_IsMenuVisible(player->resource);
 }
 
 void

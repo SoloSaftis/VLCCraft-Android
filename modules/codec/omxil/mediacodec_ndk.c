@@ -159,6 +159,11 @@ static int ConfigureDecoder(mc_api *api, union mc_api_args *p_args)
         AMediaFormat_setInt32(p_sys->p_format, "color-standard", p_args->video.color.standard);
         AMediaFormat_setInt32(p_sys->p_format, "color-transfer", p_args->video.color.transfer);
 
+        if (p_args->video.b_hdr_static)
+            AMediaFormat_setBuffer(p_sys->p_format, "hdr-static-info",
+                                   p_args->video.hdr_static,
+                                   sizeof(p_args->video.hdr_static));
+
         if (p_args->video.p_surface)
         {
             p_anw = p_args->video.p_surface;

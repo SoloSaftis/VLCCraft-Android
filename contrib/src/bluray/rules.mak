@@ -34,6 +34,7 @@ $(TARBALLS)/libbluray-$(BLURAY_VERSION).tar.xz:
 
 bluray: libbluray-$(BLURAY_VERSION).tar.xz .sum-bluray
 	$(UNPACK)
+	$(APPLY) $(SRC)/bluray/0001-udf-fix-seek-argument-order.patch
 	$(MOVE)
 
 .bluray: bluray crossfile.meson

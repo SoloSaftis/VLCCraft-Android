@@ -25,6 +25,7 @@
 #endif
 
 #include <string.h>
+#include <errno.h>
 
 #include <vlc_common.h>
 #include <vlc_plugin.h>
@@ -129,7 +130,10 @@ Start(audio_output_t *aout, audio_sample_format_t *restrict fmt)
 {
     struct sys *sys = aout->sys;
 
-    if (!vlc_android_AudioFormat_HasEncoding(sys->encoding_flags, fmt->i_format))
+    /* Refuse compressed input on PCM routes so VLC retries with decoding. */
+    if (!AOUT_FMT_LINEAR(fmt) &&
+        (sys->adev != ANDROID_AUDIO_DEVICE_ENCODED ||
+         !vlc_android_AudioFormat_HasEncoding(sys->encoding_flags, fmt->i_format)))
         return VLC_EGENERIC;
 
     aout_stream_t *s = vlc_object_create(aout, sizeof (*s));
@@ -247,24 +251,28 @@ static int DeviceSelect(audio_output_t *aout, const char *id)
     struct sys *sys = aout->sys;
     enum android_audio_device_type adev = ANDROID_AUDIO_DEVICE_DEFAULT;
 
-    if (id)
-    {
-        for (unsigned int i = 0; adevs[i].id; ++i)
-        {
-            if (strncmp(id, adevs[i].id, strlen(adevs[i].id))== 0)
-            {
-                adev = adevs[i].adev;
-                break;
-            }
-        }
-    }
-
     long long encoding_flags = 0;
-    if (adev == ANDROID_AUDIO_DEVICE_ENCODED)
+    if (id && strncmp(id, "encoded:", 8) == 0)
     {
-        const size_t prefix_size = strlen("encoded:");
-        if (strncmp(id, "encoded:", prefix_size)== 0)
-            encoding_flags = atoll(id + prefix_size);
+        /* A zero mask means unrestricted in HasEncoding(). Only the legacy
+         * bare "encoded" device should ever request that behavior. */
+        const char *digits = id + 8;
+        char *end;
+        errno = 0;
+        encoding_flags = strtoll(digits, &end, 10);
+        if (*digits < '0' || *digits > '9' || *end || errno == ERANGE ||
+            encoding_flags <= 0)
+            return VLC_EGENERIC;
+        adev = ANDROID_AUDIO_DEVICE_ENCODED;
+    }
+    else if (id && *id)
+    {
+        unsigned i = 0;
+        while (adevs[i].id && strcmp(id, adevs[i].id) != 0)
+            ++i;
+        if (!adevs[i].id)
+            return VLC_EGENERIC;
+        adev = adevs[i].adev;
     }
 
     if (adev != sys->adev || encoding_flags != sys->encoding_flags)
@@ -272,7 +280,7 @@ static int DeviceSelect(audio_output_t *aout, const char *id)
         sys->adev = adev;
         sys->encoding_flags = encoding_flags;
         aout_RestartRequest(aout, true);
-        msg_Dbg(aout, "selected device: %s", id);
+        msg_Dbg(aout, "selected device: %s", id ? id : "default");
 
         if (adev == ANDROID_AUDIO_DEVICE_ENCODED)
         {
@@ -328,8 +336,17 @@ Open(vlc_object_t *obj)
     for (unsigned int i = 0; adevs[i].id; ++i)
         aout_HotplugReport(aout, adevs[i].id, adevs[i].name);
 
-    if (var_InheritBool(aout, "spdif"))
+    /* Apply the advertised route before the first decoder is negotiated.
+     * An invalid explicit request keeps the safe stereo default. */
+    char *initial = var_InheritString(aout, "audiotrack-start-device");
+    if (initial && *initial)
+    {
+        if (!strcmp(initial, "encoded") || DeviceSelect(aout, initial) != VLC_SUCCESS)
+            msg_Warn(aout, "Invalid initial Android audio device, using stereo");
+    }
+    else if (var_InheritBool(aout, "spdif"))
         DeviceSelect(aout, "encoded");
+    free(initial);
 
     return VLC_SUCCESS;
 }
@@ -352,6 +369,9 @@ vlc_module_begin ()
     set_subcategory(SUBCAT_AUDIO_AOUT)
     add_integer("audiotrack-session-id", 0,
             AUDIOTRACK_SESSION_ID_TEXT, NULL )
+        change_private()
+    add_string("audiotrack-start-device", "", "Initial Android audio output",
+               "Choose stereo, pcm or encoded followed by a colon and a positive encoding mask.")
         change_private()
     set_callback(Open)
     add_aout("audiotrack", "AudioTrack", "Android AudioTrack audio output")

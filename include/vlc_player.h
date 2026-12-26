@@ -894,6 +894,17 @@ VLC_API void
 vlc_player_Navigate(vlc_player_t *player, enum vlc_player_nav nav);
 
 /**
+ * Check if a Blu-ray menu is on screen
+ *
+ * This includes a popup menu over the movie. DVD menus use title zero.
+ *
+ * @param player locked player instance
+ * @return true while the disc asks for its original menu framing
+ */
+VLC_API bool
+vlc_player_IsDiscMenuVisible(vlc_player_t *player);
+
+/**
   * Update the viewpoint
   *
   * @param player locked player instance

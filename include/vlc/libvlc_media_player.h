@@ -131,7 +131,8 @@ typedef enum libvlc_navigate_mode_t
     libvlc_navigate_down,
     libvlc_navigate_left,
     libvlc_navigate_right,
-    libvlc_navigate_popup
+    libvlc_navigate_popup,
+    libvlc_navigate_menu /**< Return to the disc menu */
 } libvlc_navigate_mode_t;
 
 /**
@@ -2086,6 +2087,16 @@ LIBVLC_API void libvlc_media_player_previous_frame( libvlc_media_player_t *p_mi 
  */
 LIBVLC_API void libvlc_media_player_navigate( libvlc_media_player_t* p_mi,
                                               unsigned navigate );
+
+/**
+ * Check if a Blu-ray menu is on screen, including a popup menu over the movie.
+ * DVD menus are title zero.
+ *
+ * \param p_mi the Media Player
+ * \return true while a menu is visible
+ * \version LibVLC 4.0.0 or later
+ */
+LIBVLC_API bool libvlc_media_player_is_disc_menu( libvlc_media_player_t *p_mi );
 
 /**
  * Set if, and how, the video title will be shown when media is played.

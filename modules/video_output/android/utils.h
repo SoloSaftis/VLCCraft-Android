@@ -45,6 +45,8 @@
 #define AWH_CAPS_SET_VIDEO_LAYOUT 0x1
 /* AWH backed by a Android SurfaceView */
 #define AWH_CAPS_SURFACE_VIEW 0x2
+/* Send rectangular video directly to the app surface with codec HDR metadata. */
+#define AWH_CAPS_DIRECT_SURFACE 0x4
 
 /*
  * AImageReader function pointers

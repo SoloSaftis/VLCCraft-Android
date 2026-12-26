@@ -29,6 +29,9 @@
 #endif
 
 #include <assert.h>
+#ifdef ANDROID_TIMED_TRUEHD
+#include "truehd_mux.h"
+#endif
 
 #include <vlc_common.h>
 #include <vlc_plugin.h>
@@ -50,6 +53,10 @@ vlc_module_end ()
 
 typedef struct
 {
+#ifdef ANDROID_TIMED_TRUEHD
+    thd_mux *mux;
+    vlc_tick_t next_pts;
+#endif
     block_t *p_out_buf;
     size_t i_out_offset;
 
@@ -530,6 +537,35 @@ static int write_buffer_dtshd( filter_t *p_filter, block_t *p_in_buf )
     return SPDIF_SUCCESS;
 }
 
+#ifdef ANDROID_TIMED_TRUEHD
+static int write_timed_truehd(filter_t *f, block_t *in)
+{
+    filter_sys_t *s = f->p_sys;
+    if (in->i_flags & (BLOCK_FLAG_DISCONTINUITY | BLOCK_FLAG_CORRUPTED)) {
+        thd_destroy(s->mux);
+        s->mux = NULL;
+        if (in->i_flags & BLOCK_FLAG_CORRUPTED) return SPDIF_ERROR;
+    }
+    if (!s->mux) {
+        if (in->i_buffer < 10 || GetDWBE(in->p_buffer + 4) != 0xf8726fba)
+            return SPDIF_MORE_DATA;
+        s->mux = thd_create();
+        if (!s->mux) return SPDIF_ERROR;
+        s->next_pts = in->i_pts;
+    }
+    int status = thd_push(s->mux, in->p_buffer, in->i_buffer);
+    if (status < 0) return SPDIF_ERROR;
+    if (!status) return SPDIF_MORE_DATA;
+    if (write_init(f, in, THD_BURST, THD_BURST / 16)) return SPDIF_ERROR;
+    memcpy(s->p_out_buf->p_buffer, s->mux->data, THD_BURST);
+    s->i_out_offset = THD_BURST;
+    s->p_out_buf->i_dts = s->p_out_buf->i_pts = s->next_pts;
+    s->p_out_buf->i_length = VLC_TICK_FROM_MS(20);
+    if (s->next_pts != VLC_TICK_INVALID) s->next_pts += VLC_TICK_FROM_MS(20);
+    return SPDIF_SUCCESS;
+}
+#endif
+
 static void Flush( filter_t *p_filter )
 {
     filter_sys_t *p_sys = p_filter->p_sys;
@@ -542,6 +578,10 @@ static void Flush( filter_t *p_filter )
     switch( p_filter->fmt_in.audio.i_format )
     {
         case VLC_CODEC_TRUEHD:
+#ifdef ANDROID_TIMED_TRUEHD
+            thd_destroy(p_sys->mux);
+            p_sys->mux = NULL;
+#endif
             p_sys->truehd.i_frame_count = 0;
             break;
         case VLC_CODEC_EAC3:
@@ -568,7 +608,15 @@ static block_t *DoWork( filter_t *p_filter, block_t *p_in_buf )
             break;
         case VLC_CODEC_MLP:
         case VLC_CODEC_TRUEHD:
-            i_ret = write_buffer_truehd( p_filter, p_in_buf );
+#ifdef ANDROID_TIMED_TRUEHD
+            if (p_filter->fmt_in.audio.i_format == VLC_CODEC_TRUEHD &&
+                p_filter->fmt_out.audio.i_format == VLC_CODEC_SPDIFL &&
+                p_filter->fmt_out.audio.i_rate == 192000 &&
+                p_filter->fmt_out.audio.i_channels == 8)
+                i_ret = write_timed_truehd(p_filter, p_in_buf);
+            else
+#endif
+                i_ret = write_buffer_truehd( p_filter, p_in_buf );
             break;
         case VLC_CODEC_DTSHD:
             i_ret = write_buffer_dtshd( p_filter, p_in_buf );

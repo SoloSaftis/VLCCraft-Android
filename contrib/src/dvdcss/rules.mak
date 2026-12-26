@@ -25,6 +25,7 @@ $(TARBALLS)/libdvdcss-$(DVDCSS_VERSION).tar.xz:
 dvdcss: libdvdcss-$(DVDCSS_VERSION).tar.xz .sum-dvdcss
 # dvdcss: libdvdcss-$(LIBDVDCSS_GITVERSION).tar.xz .sum-dvdcss
 	$(UNPACK)
+	$(APPLY) $(SRC)/dvdcss/0001-allow-an-application-supplied-drive.patch
 	$(MOVE)
 
 .dvdcss: dvdcss crossfile.meson

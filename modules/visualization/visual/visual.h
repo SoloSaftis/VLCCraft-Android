@@ -46,3 +46,8 @@ extern const struct visual_cb_t
     visual_free_t free_cb;
 } effectv[];
 extern const unsigned effectc;
+
+#ifdef __ANDROID__
+void craft_levels(visual_effect_t *, const block_t *, int);
+void craft_release(visual_effect_t *);
+#endif

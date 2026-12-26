@@ -122,6 +122,9 @@ vlc_module_begin ()
     set_subcategory( SUBCAT_AUDIO_VISUAL )
     set_description( N_("Visualizer filter") )
     set_section( N_( "General") , NULL )
+#ifdef __ANDROID__
+    add_integer("craft-levels-fd", -1, "App visualizer socket", NULL)
+#endif
     add_string("effect-list", "spectrum",
             ELIST_TEXT, ELIST_LONGTEXT )
     add_integer("effect-width",VOUT_WIDTH,
@@ -188,6 +191,10 @@ typedef struct
     video_format_t  format;
     vlc_tick_t     resize_retry;
     bool           display_ready;
+#ifdef __ANDROID__
+    int levels_fd;
+    visual_effect_t analyzer;
+#endif
 } filter_sys_t;
 
 static const struct vlc_filter_operations filter_ops = {
@@ -240,6 +247,18 @@ static int Open( vlc_object_t *p_this )
     p_sys->i_effect = 0;
     p_sys->effect   = NULL;
 
+#ifdef __ANDROID__
+    p_sys->levels_fd = var_InheritInteger(p_filter, "craft-levels-fd");
+    if (p_sys->levels_fd >= 0) {
+        p_sys->analyzer = (visual_effect_t) {
+            .i_nb_chans = aout_FormatNbChannels(&p_filter->fmt_in.audio)
+        };
+        p_filter->fmt_in.audio.i_format = VLC_CODEC_FL32;
+        p_filter->fmt_out.audio = p_filter->fmt_in.audio;
+        p_filter->ops = &filter_ops;
+        return VLC_SUCCESS;
+    }
+#endif
     /* Parse the effect list */
     psz_parser = psz_effects = var_CreateGetString( p_filter, "effect-list" );
 
@@ -467,13 +486,33 @@ static block_t *DoWork( filter_t *p_filter, block_t *p_in_buf )
 {
     filter_sys_t *p_sys = p_filter->p_sys;
 
+#ifdef __ANDROID__
+    if (p_sys->levels_fd >= 0) {
+        craft_levels(&p_sys->analyzer, p_in_buf, p_sys->levels_fd);
+        return p_in_buf;
+    }
+    /* Keep only the latest pending frame. Never hold up audio for a slow 4K scene. */
+    block_t *next = block_Duplicate(p_in_buf);
+    if (next != NULL) {
+        vlc_queue_Lock(&p_sys->queue);
+        block_t *old = vlc_queue_DequeueUnlocked(&p_sys->queue);
+        vlc_queue_EnqueueUnlocked(&p_sys->queue, next);
+        vlc_queue_Unlock(&p_sys->queue);
+        if (old != NULL)
+            block_Release(old);
+    }
+#else
     vlc_queue_Enqueue(&p_sys->queue, block_Duplicate(p_in_buf));
+#endif
     return p_in_buf;
 }
 
 static void Flush( filter_t *p_filter )
 {
     filter_sys_t *p_sys = p_filter->p_sys;
+#ifdef __ANDROID__
+    if (p_sys->levels_fd >= 0) return;
+#endif
     vout_FlushAll( p_sys->p_vout );
 }
 
@@ -484,6 +523,13 @@ static void Close( filter_t * p_filter )
 {
     filter_sys_t *p_sys = p_filter->p_sys;
 
+#ifdef __ANDROID__
+    if (p_sys->levels_fd >= 0) {
+        craft_release(&p_sys->analyzer);
+        free(p_sys);
+        return;
+    }
+#endif
     vlc_queue_Kill(&p_sys->queue, &p_sys->dead);
     vlc_join( p_sys->thread, NULL );
 

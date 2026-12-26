@@ -1,0 +1,19 @@
+[package]
+name = "craftobjects"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oadec-engine = { path = "../.work/oadec/crates/oadec-engine" }
+oadec-render = { path = "../.work/oadec/crates/oadec-render" }
+oadec-spatial = { path = "../.work/oadec/crates/oadec-spatial" }
+
+[profile.release]
+panic = "unwind"
+
+[workspace]

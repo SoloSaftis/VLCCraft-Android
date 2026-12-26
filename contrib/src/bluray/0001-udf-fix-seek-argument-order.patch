@@ -1,0 +1,16 @@
+Subject: [PATCH] udf_fs: fix the argument order of file_seek()
+
+Offset and origin were swapped, so an image opened through an
+application's bd_register_file() could only be read at position zero.
+
+--- a/src/libbluray/disc/udf_fs.c
++++ b/src/libbluray/disc/udf_fs.c
+@@ -181,7 +181,7 @@
+     /* seek + read must be atomic */
+     bd_mutex_lock(&bi->mutex);
+ 
+-    if (file_seek(bi->fp, SEEK_SET, pos) == pos) {
++    if (file_seek(bi->fp, pos, SEEK_SET) == pos) {
+         int64_t bytes = file_read(bi->fp, (uint8_t*)buf, (int64_t)nblocks * UDF_BLOCK_SIZE);
+         if (bytes > 0) {
+             got = bytes / UDF_BLOCK_SIZE;

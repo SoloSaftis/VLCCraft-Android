@@ -590,7 +590,8 @@ static int get_filter_str( vlc_object_t *p_parent, const char *psz_name,
     psz_string = var_GetString( p_parent, psz_filter_type );
 
     /* Todo : Use some generic chain manipulation functions */
-    if( !psz_string ) psz_string = strdup("");
+    if( !psz_string && !(psz_string = strdup("")) )
+        return VLC_ENOMEM;
 
     psz_parser = strstr( psz_string, psz_name );
     if( b_add )
@@ -616,13 +617,12 @@ static int get_filter_str( vlc_object_t *p_parent, const char *psz_name,
     {
         if( psz_parser )
         {
-            memmove( psz_parser, psz_parser + strlen(psz_name) +
-                            (*(psz_parser + strlen(psz_name)) == ':' ? 1 : 0 ),
-                            strlen(psz_parser + strlen(psz_name)) + 1 );
-
-            /* Remove trailing : : */
-            if( *(psz_string+strlen(psz_string ) -1 ) == ':' )
-                *(psz_string+strlen(psz_string ) -1 ) = '\0';
+            const char *tail = psz_parser + strlen(psz_name);
+            if( *tail == ':' )
+                tail++;
+            else if( !*tail && psz_parser > psz_string && psz_parser[-1] == ':' )
+                psz_parser--;
+            memmove( psz_parser, tail, strlen(tail) + 1 );
         }
         else
         {

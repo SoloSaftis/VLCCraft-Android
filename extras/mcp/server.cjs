@@ -5,12 +5,15 @@ const {z} = require('zod');
 const path = require('node:path');
 const {Player, mediaURL, local} = require('./player.cjs');
 const {history,watchRow} = require('./history.cjs');
+const {RemotePlayer,streamURL} = require('./remote.cjs');
 const actions = require('./actions.json');
 
 const server = new McpServer({name:'vlccraft', version:'1.0.0'});
 const env = process.env;
 const exe = env.VLCCRAFT_EXE || path.join(__dirname,'..',process.platform === 'win32' ? 'vlccraft.exe' : 'vlccraft');
-const player = new Player(exe);
+// With VLCCRAFT_REMOTE the same commands control VLCCraft on an Android TV.
+const remote = env.VLCCRAFT_REMOTE ? new RemotePlayer(env.VLCCRAFT_REMOTE,env.VLCCRAFT_TOKEN) : null;
+const player = remote || new Player(exe);
 const roots = (env.VLCCRAFT_MEDIA_ROOTS || '').split(path.delimiter).filter(Boolean).map(local);
 const writes = env.VLCCRAFT_ALLOW_WRITES === '1';
 const commands = new Set();
@@ -76,8 +79,8 @@ command('seek','Seek by seconds or percent',{value:z.number().min(-864000).max(8
     return [(a.relative && a.value>=0?'+':'')+a.value+(a.percent?'%':'')];
 });
 for (const name of ['add','enqueue'])
-    command(name,name==='add'?'Open a permitted local media file':'Queue a permitted local media file',
-        {file:z.string().min(1).max(4096)},a=>[mediaURL(a.file,roots)]);
+    command(name,(name==='add'?'Open a ':'Queue a ')+(remote?'network stream by its http, https or rtsp address':'permitted local media file'),
+        {file:z.string().min(1).max(4096)},a=>[remote ? streamURL(a.file) : mediaURL(a.file,roots)]);
 command('key','Run a named player action, including disc-menu, nav-up/down/left/right and nav-activate.',
     {action:z.enum(actions)},a=>{
         if (!writes && /^(record|snapshot|set-bookmark)/.test(a.action)) throw Error('File writes disabled by host');
@@ -103,20 +106,24 @@ function blurayURL(drive, mode='menus') {
 
 tool('bluray','Play the authorized Blu-ray with menus by default, or start the main movie directly',
     {mode:z.enum(['menus','movie']).default('menus')},({mode},signal)=>{
+    if (remote) return player.run(['bluray'],signal);
     return player.run(['add',blurayURL(env.VLCCRAFT_DISC || '',mode)],signal);
 });
 tool('disc','Play the disc in the authorized drive: dvd, bluray, cdda (Audio CD), vcd or dvda (DVD-Audio). '+
     'Menus by default; direct skips the menus of a DVD or Blu-ray.',
     {format:z.enum(['dvd','bluray','cdda','vcd','dvda']),mode:z.enum(['menus','direct']).default('menus')},({format,mode},signal)=>{
+    if (remote) return player.run(['disc'],signal);
     return player.run(['add',discURL(env.VLCCRAFT_DISC || '',format,mode)],signal);
 });
 tool('sessions','Recent Linux and Windows playback counters across player instances. No media names. An old open row can mean paused, stalled or interrupted playback.',
-    {limit:z.int().min(1).max(128).default(20)},a=>JSON.stringify(history(a.limit)),true);
+    {limit:z.int().min(1).max(128).default(20)},
+    async (a,signal)=>JSON.stringify(remote ? await remote.history(a.limit,signal) : history(a.limit)),true);
 tool('watch','Measure progress and new faults across Linux and Windows playback sessions. Still menus and paused playback may have no progress.',
     {seconds:z.int().min(1).max(15).default(3)},async (a,signal)=>{
-        const before = new Map(history(128).map(row=>[row.session,row]));
+        const read = async () => remote ? remote.history(128,signal) : history(128);
+        const before = new Map((await read()).map(row=>[row.session,row]));
         await require('node:timers/promises').setTimeout(a.seconds*1000,null,{signal});
-        return JSON.stringify(history(128).filter(row=>!row.closed || !before.get(row.session)?.closed).map(row=>
+        return JSON.stringify((await read()).filter(row=>!row.closed || !before.get(row.session)?.closed).map(row=>
             watchRow(row,before.get(row.session))));
     },true);
 tool('logout','Disconnect from the dedicated player and close it. Other instances stay open.',{},async ()=>{
@@ -124,7 +131,7 @@ tool('logout','Disconnect from the dedicated player and close it. Other instance
     return 'Disconnected';
 });
 tool('connection','Check this MCP server without starting playback',{},()=>JSON.stringify({
-    connected:!!player.child, pid:player.child?.pid, mediaRoots:roots.length, writes, disc:!!env.VLCCRAFT_DISC
+    connected:!!player.child, remote:!!remote, pid:player.child?.pid, mediaRoots:roots.length, writes, disc:!!env.VLCCRAFT_DISC
 }),true);
 
 if (require.main === module) {

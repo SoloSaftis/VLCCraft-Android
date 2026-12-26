@@ -39,6 +39,14 @@
 #include <vlc_network.h>
 #include <vlc_url.h>
 #include <vlc_keystore.h>
+#include <vlc_strings.h>
+#include <vlc_dialog.h>
+#include <vlc_fs.h>
+#include <fcntl.h>
+#include <errno.h>
+#ifndef _WIN32
+# include <unistd.h>
+#endif
 
 #include <libssh2.h>
 #include <libssh2_sftp.h>
@@ -228,7 +236,153 @@ static void SSHSessionDestroy( stream_t *p_access )
     }
 }
 
-static int SSHSessionInit( stream_t *p_access, const char *psz_host, int i_port )
+/* Respect existing OpenSSH entries without rewriting them. A missing file is
+ * normal on Android, where HOME is the application's private files directory. */
+static int CheckKnownHosts( LIBSSH2_SESSION *session, const char *home,
+                            const char *host, int port )
+{
+    size_t len;
+    int type;
+    const char *key = libssh2_session_hostkey( session, &len, &type );
+    if( !key || !len || type == LIBSSH2_HOSTKEY_TYPE_UNKNOWN )
+        return LIBSSH2_KNOWNHOST_CHECK_FAILURE;
+
+    char *path;
+    if( asprintf( &path, "%s/.ssh/known_hosts", home ) < 0 )
+        return LIBSSH2_KNOWNHOST_CHECK_FAILURE;
+    FILE *file = vlc_fopen( path, "rb" );
+    int error = errno;
+    free( path );
+    if( !file )
+        return error == ENOENT ? LIBSSH2_KNOWNHOST_CHECK_NOTFOUND
+                               : LIBSSH2_KNOWNHOST_CHECK_FAILURE;
+
+    LIBSSH2_KNOWNHOSTS *hosts = libssh2_knownhost_init( session );
+    int result = LIBSSH2_KNOWNHOST_CHECK_FAILURE;
+    if( hosts )
+    {
+        char *line = NULL;
+        size_t size = 0;
+        ssize_t n;
+        while( (n = getline( &line, &size, file )) >= 0 )
+            if( memchr( line, 0, n ) ||
+                libssh2_knownhost_readline( hosts, line, n, LIBSSH2_KNOWNHOST_FILE_OPENSSH ) )
+                break;
+        free( line );
+        /* Compare all key types so a change of algorithm also counts as a mismatch. */
+        if( n < 0 && feof( file ) && !ferror( file ) )
+        {
+            int flags = LIBSSH2_KNOWNHOST_TYPE_PLAIN | LIBSSH2_KNOWNHOST_KEYENC_RAW;
+#if LIBSSH2_VERSION_NUM >= 0x010206
+            result = libssh2_knownhost_checkp( hosts, host, port, key, len, flags, NULL );
+#else
+            result = libssh2_knownhost_check( hosts, host, key, len, flags, NULL );
+#endif
+        }
+        libssh2_knownhost_free( hosts );
+    }
+    return fclose( file ) ? LIBSSH2_KNOWNHOST_CHECK_FAILURE : result;
+}
+
+static int VerifyHost( stream_t *access, const char *home, const char *host, int port )
+{
+    access_sys_t *sys = access->p_sys;
+    const char *failure = _("Could not verify the SFTP host key. Connection refused.");
+    const char *changed = _("The SFTP host key has changed. Connection refused.");
+    char *path = NULL, *fingerprint = NULL, *name = NULL;
+    int result = VLC_EGENERIC;
+    if( EMPTY_STR( home ) || port < 1 || port > 65535 || strpbrk( host, "\r\n\t " ) )
+        goto done;
+
+    name = strdup( host );
+    if( !name )
+        goto done;
+    for( char *p = name; *p; ++p )
+        *p = vlc_ascii_tolower( *p );
+
+    int check = CheckKnownHosts( sys->ssh_session, home, name, port );
+    if( check == LIBSSH2_KNOWNHOST_CHECK_MISMATCH )
+        failure = changed;
+    if( check != LIBSSH2_KNOWNHOST_CHECK_MATCH && check != LIBSSH2_KNOWNHOST_CHECK_NOTFOUND )
+        goto done;
+
+#ifdef LIBSSH2_HOSTKEY_HASH_SHA256
+    const char *hash = libssh2_hostkey_hash( sys->ssh_session, LIBSSH2_HOSTKEY_HASH_SHA256 );
+    if( !hash || !(fingerprint = vlc_b64_encode_binary( hash, 32 )) )
+        goto done;
+    fingerprint[strcspn( fingerprint, "=" )] = '\0';
+#else
+    goto done;
+#endif
+    char *encoded = vlc_uri_encode( name );
+    if( !encoded )
+        goto done;
+    char *pin;
+    int length = asprintf( &pin, "%s/.vlc-sftp-%d-%s", home, port, encoded );
+    free( encoded );
+    if( length < 0 )
+        goto done;
+    path = pin;
+
+    /* Serialize first use across concurrent input, subtitle and browser sessions.
+     * Never replace a pin, even if a different process wins the create race. */
+    static vlc_mutex_t lock = VLC_STATIC_MUTEX;
+    vlc_mutex_lock( &lock );
+    FILE *file = vlc_fopen( path, "rb" );
+    if( file )
+    {
+        char saved[44]; /* 43 unpadded base64 characters, plus one to detect trailing data */
+        size_t n = fread( saved, 1, sizeof(saved), file );
+        bool valid = !ferror( file ) && feof( file ) && n == 43;
+        if( !fclose( file ) && valid )
+        {
+            if( !memcmp( saved, fingerprint, n ) )
+                result = VLC_SUCCESS;
+            else
+                failure = changed;
+        }
+    }
+    else if( errno == ENOENT )
+    {
+        if( check == LIBSSH2_KNOWNHOST_CHECK_MATCH )
+            result = VLC_SUCCESS;
+        else if( vlc_dialog_wait_question( access, VLC_DIALOG_QUESTION_WARNING,
+                     _("Cancel"), _("Trust and save"), NULL, _("Unknown SFTP host"),
+                     _("Verify the fingerprint for [%s]:%d before trusting this server.\nSHA256:%s"),
+                     name, port, fingerprint ) == 1 )
+        {
+            failure = _("Could not save the SFTP host key. Connection refused.");
+            int fd = vlc_open( path, O_WRONLY | O_CREAT | O_EXCL, 0600 );
+            if( fd >= 0 )
+            {
+                bool ok = vlc_write( fd, fingerprint, 43 ) == 43;
+#ifndef _WIN32
+                ok = ok && fsync( fd ) == 0;
+#endif
+                if( !vlc_close( fd ) && ok )
+                    result = VLC_SUCCESS;
+                else
+                    vlc_unlink( path );
+            }
+        }
+        else
+            failure = NULL;
+    }
+    vlc_mutex_unlock( &lock );
+done:
+    if( result != VLC_SUCCESS && failure )
+    {
+        msg_Err( access, "%s [%s]:%d", failure, host, port );
+        vlc_dialog_wait_question( access, VLC_DIALOG_QUESTION_CRITICAL, _("Close"),
+                                  NULL, NULL, _("SFTP host key"), "%s\n[%s]:%d", failure, host, port );
+    }
+    free( path );
+    free( fingerprint );
+    free( name );
+    return result;
+}
+
+static int SSHSessionInit( stream_t *p_access, const char *home, const char *psz_host, int i_port )
 {
     access_sys_t* p_sys = p_access->p_sys;
 
@@ -255,7 +409,10 @@ static int SSHSessionInit( stream_t *p_access, const char *psz_host, int i_port 
     if( i_ret != 0 )
         goto error;
 
-    /* Set the socket in non-blocking mode */
+    if( VerifyHost( p_access, home, psz_host, i_port ) != VLC_SUCCESS )
+        goto error;
+
+    /* Use blocking calls for authentication. */
     libssh2_session_set_blocking( p_sys->ssh_session, 1 );
     return VLC_SUCCESS;
 
@@ -281,8 +438,6 @@ static int Open( vlc_object_t* p_this )
     char* psz_home = NULL;
     int i_port;
     vlc_url_t url;
-    size_t i_len;
-    int i_type;
     int i_result = VLC_EGENERIC;
 
     if( !p_access->psz_location )
@@ -319,97 +474,10 @@ static int Open( vlc_object_t* p_this )
     else
         i_port = url.i_port;
 
-    /* Create the ssh connection and wait until the server answer */
-    if( SSHSessionInit( p_access, url.psz_host, i_port ) != VLC_SUCCESS )
-        goto error;
-
-    /* List the know hosts */
-    LIBSSH2_KNOWNHOSTS *ssh_knownhosts = libssh2_knownhost_init( p_sys->ssh_session );
-    if( !ssh_knownhosts )
-        goto error;
-
     psz_home = config_GetUserDir( VLC_HOME_DIR );
-    if (likely(psz_home != NULL))
-    {
-        char *psz_knownhosts_file;
-        if( asprintf( &psz_knownhosts_file, "%s/.ssh/known_hosts", psz_home ) != -1 )
-        {
-            if( libssh2_knownhost_readfile( ssh_knownhosts, psz_knownhosts_file,
-                                            LIBSSH2_KNOWNHOST_FILE_OPENSSH ) < 0 )
-                msg_Err( p_access, "Failure reading known_hosts '%s'", psz_knownhosts_file );
-            free( psz_knownhosts_file );
-        }
-    }
-
-    const char *fingerprint = libssh2_session_hostkey( p_sys->ssh_session, &i_len, &i_type );
-    struct libssh2_knownhost *host;
-    int knownhost_fingerprint_algo;
-
-    switch( i_type )
-    {
-        case LIBSSH2_HOSTKEY_TYPE_RSA:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_SSHRSA;
-            break;
-
-        case LIBSSH2_HOSTKEY_TYPE_DSS:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_SSHDSS;
-            break;
-#if LIBSSH2_VERSION_NUM >= 0x010900
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_256:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_ECDSA_256;
-            break;
-
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_384:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_ECDSA_384;
-            break;
-
-        case LIBSSH2_HOSTKEY_TYPE_ECDSA_521:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_ECDSA_521;
-            break;
-
-        case LIBSSH2_HOSTKEY_TYPE_ED25519:
-            knownhost_fingerprint_algo = LIBSSH2_KNOWNHOST_KEY_ED25519;
-            break;
-#endif
-        default:
-            msg_Err( p_access, "Host uses unrecognized session-key algorithm" );
-            libssh2_knownhost_free( ssh_knownhosts );
-            goto error;
-
-    }
-
-#if LIBSSH2_VERSION_NUM >= 0x010206
-    int check = libssh2_knownhost_checkp( ssh_knownhosts, url.psz_host, i_port,
-                                         fingerprint, i_len,
-                                         LIBSSH2_KNOWNHOST_TYPE_PLAIN |
-                                         LIBSSH2_KNOWNHOST_KEYENC_RAW |
-                                         knownhost_fingerprint_algo,
-                                         &host );
-#else
-    int check = libssh2_knownhost_check( ssh_knownhosts, url.psz_host,
-                                         fingerprint, i_len,
-                                         LIBSSH2_KNOWNHOST_TYPE_PLAIN |
-                                         LIBSSH2_KNOWNHOST_KEYENC_RAW |
-                                         knownhost_fingerprint_algo,
-                                         &host );
-#endif
-
-    libssh2_knownhost_free( ssh_knownhosts );
-
-    /* Check that it does match or at least that the host is unknown */
-    switch(check)
-    {
-    case LIBSSH2_KNOWNHOST_CHECK_FAILURE:
-    case LIBSSH2_KNOWNHOST_CHECK_NOTFOUND:
-        msg_Dbg( p_access, "Unable to check the remote host" );
-        break;
-    case LIBSSH2_KNOWNHOST_CHECK_MATCH:
-        msg_Dbg( p_access, "Successfully matched the host" );
-        break;
-    case LIBSSH2_KNOWNHOST_CHECK_MISMATCH:
-        msg_Err( p_access, "The host does not match !! The remote key changed !!" );
+    url.i_port = i_port;
+    if( SSHSessionInit( p_access, psz_home, url.psz_host, i_port ) != VLC_SUCCESS )
         goto error;
-    }
 
     if (vlc_credential_get( &credential, p_access, "sftp-user", "sftp-pwd",
                             NULL, NULL) == -EINTR)
@@ -434,7 +502,7 @@ static int Open( vlc_object_t* p_this )
             msg_Warn( p_access, "The username changed, starting a new ssh session" );
 
             SSHSessionDestroy( p_access );
-            if( SSHSessionInit( p_access, url.psz_host, i_port ) != VLC_SUCCESS )
+            if( SSHSessionInit( p_access, psz_home, url.psz_host, i_port ) != VLC_SUCCESS )
                 goto error;
 
             b_publickey_tried = false;
@@ -476,8 +544,13 @@ static int Open( vlc_object_t* p_this )
         msg_Warn( p_access, "sftp auth failed for %s", credential.psz_username );
     } while( vlc_credential_get( &credential, p_access, "sftp-user", "sftp-pwd",
                                 _("SFTP authentication"),
+#ifdef __ANDROID__
+                                "Login to sftp://%s port %d", url.psz_host, i_port
+#else
                                 _("Please enter a valid login and password for "
-                                "the SFTP connection to %s"), url.psz_host ) == 0 );
+                                "the SFTP connection to %s"), url.psz_host
+#endif
+                              ) == 0 );
 
     /* Create the sftp session */
     p_sys->sftp_session = libssh2_sftp_init( p_sys->ssh_session );

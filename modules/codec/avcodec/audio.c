@@ -46,6 +46,10 @@
 #define API_CHANNEL_LAYOUT_STRUCT (LIBAVCODEC_VERSION_CHECK(59, 24, 100)) // AVCodecContext.ch_layout
 
 #include <libavutil/channel_layout.h>
+#ifdef __ANDROID__
+static int DecodeAudio(decoder_t *, block_t *);
+#include "object_audio.h"
+#endif
 
 
 /*****************************************************************************
@@ -53,6 +57,9 @@
  *****************************************************************************/
 typedef struct
 {
+#ifdef __ANDROID__
+    object_audio objects;
+#endif
     AVCodecContext *p_context;
     const AVCodec  *p_codec;
 
@@ -79,6 +86,21 @@ static void SetupOutputFormat( decoder_t *p_dec, bool b_trust );
 static block_t * ConvertAVFrame( decoder_t *p_dec, AVFrame *frame );
 static int  DecodeAudio( decoder_t *, block_t * );
 static void Flush( decoder_t * );
+#ifdef __ANDROID__
+static int DecodeObjects(decoder_t *dec, block_t *block)
+{
+    decoder_sys_t *sys = dec->p_sys;
+    if (!sys->objects.render)
+        return DecodeAudio(dec, block);
+
+    /* oa_emit replaces fmt_out with the requested speaker layout. Invalidate
+     * the avcodec cache before any path (including inline fallback) can reuse
+     * that layout for a frame with a different number of source planes. */
+    sys->i_previous_channels = 0;
+    sys->i_previous_layout = 0;
+    return oa_decode(dec, &sys->objects, block);
+}
+#endif
 
 static void InitDecoderConfig( decoder_t *p_dec, AVCodecContext *p_context )
 {
@@ -230,6 +252,9 @@ void EndAudioDec( vlc_object_t *obj )
     decoder_sys_t *sys = p_dec->p_sys;
     AVCodecContext *ctx = sys->p_context;
 
+#ifdef __ANDROID__
+    oa_close(&sys->objects);
+#endif
     avcodec_free_context( &ctx );
     free( sys );
 }
@@ -287,6 +312,10 @@ int InitAudioDec( vlc_object_t *obj )
     p_dec->fmt_out.audio.i_chan_mode = p_dec->fmt_in->audio.i_chan_mode;
 
     p_dec->pf_decode = DecodeAudio;
+#ifdef __ANDROID__
+    oa_init(p_dec, &p_sys->objects);
+    if (p_sys->objects.render) p_dec->pf_decode = DecodeObjects;
+#endif
     p_dec->pf_flush  = Flush;
 
     return VLC_SUCCESS;
@@ -300,6 +329,9 @@ static void Flush( decoder_t *p_dec )
     decoder_sys_t *p_sys = p_dec->p_sys;
     AVCodecContext *ctx = p_sys->p_context;
 
+#ifdef __ANDROID__
+    oa_clear(&p_sys->objects);
+#endif
     if( avcodec_is_open( ctx ) )
         avcodec_flush_buffers( ctx );
     date_Set( &p_sys->end_date, VLC_TICK_INVALID );

@@ -1,0 +1,27 @@
+Keep a DVD menu usable after a jump from one with more buttons
+
+--- a/dvdnav.c
++++ b/dvdnav.c
+@@ -1322,6 +1322,22 @@
+         p_sys->i_vobu_e_ptm = p_pci_gi->vobu_e_ptm;
+         p_sys->b_vobu_e_ptm = b_ptm;
+ 
++        /* The highlighted button survives a jump to another menu. When that
++         * one has fewer buttons, libdvdnav refuses every selection and
++         * activation, so move to a button that exists. */
++        const hl_gi_t *p_hl = &p_pci->hli.hl_gi;
++        int32_t i_button;
++        if( p_hl->hli_ss != 0 && p_hl->btn_ns > 0 &&
++            dvdnav_get_current_highlight( p_sys->dvdnav, &i_button )
++                == DVDNAV_STATUS_OK && i_button > p_hl->btn_ns )
++        {
++            i_button = p_hl->fosl_btnn > 0 && p_hl->fosl_btnn <= p_hl->btn_ns
++                     ? p_hl->fosl_btnn : p_hl->btn_ns;
++            msg_Dbg( p_demux, "selecting existing menu button %d", i_button );
++            dvdnav_button_select( p_sys->dvdnav,
++                                  dvdnav_get_current_nav_pci( p_sys->dvdnav ), i_button );
++        }
++
+         if( p_pci_gi->vobu_se_e_ptm != 0 && p_pci_gi->vobu_se_e_ptm < p_pci_gi->vobu_e_ptm )
+         {
+             const dsi_t *p_dsi = dvdnav_get_current_nav_dsi( p_sys->dvdnav );

@@ -1,0 +1,21 @@
+/* libaacs configuration for Android API 26 and later. */
+#define HAVE_ANDROID 1
+#define HAVE_STDARG_H 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_ERRNO_H 1
+#define HAVE_LIBGEN_H 1
+#define HAVE_MALLOC_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRINGS_H 1
+#define HAVE_MNTENT_H 1
+#define HAVE_LINUX_CDROM_H 1
+#define HAVE_INTTYPES_H 1
+#define HAVE_SYS_SELECT_H 1
+#define HAVE_LIMITS_H 1
+#define HAVE_SYS_PARAM_H 1
+#define HAVE_SYS_MOUNT_H 1
+#define HAVE_PTHREAD_H 1
+#define HAVE_DECL_STRERROR_R 1
+#define HAVE_STRERROR_R 1
+#define HAVE_LIBGPG_ERROR 1
+#define PACKAGE_VERSION "0.13.0"

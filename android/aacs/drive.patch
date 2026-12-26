@@ -1,0 +1,68 @@
+diff --git a/src/file/mmc_device_linux.c b/src/file/mmc_device_linux.c
+index 051eda4..b3d9043 100644
+--- a/src/file/mmc_device_linux.c
++++ b/src/file/mmc_device_linux.c
+@@ -38,6 +38,9 @@
+ #include <fcntl.h>
+ #include <sys/stat.h>
+ 
++#include "aacs_drive.h"
++#include "util/attributes.h"
++
+ #ifdef HAVE_MNTENT_H
+ #include <mntent.h>
+ /* Android has setmntent() and endmntent() only since API 21 */
+@@ -63,10 +66,23 @@
+ 
+ struct mmcdev {
+     int fd;
++    const aacs_drive_cb *cb; /* application's drive, fd is its handle */
+ };
+ 
++static const aacs_drive_cb *drive_cb;
++
++AACS_PUBLIC void aacs_set_drive_cb(const aacs_drive_cb *cb);
++void aacs_set_drive_cb(const aacs_drive_cb *cb)
++{
++    drive_cb = cb;
++}
++
+ int device_send_cmd(MMCDEV *dev, const uint8_t *cmd, uint8_t *buf, size_t tx, size_t rx)
+ {
++    if (dev->cb) {
++        size_t size = !buf ? 0 : tx ? tx : rx;
++        return dev->cb->packet(dev->fd, cmd, buf, size, buf && tx) >= 0;
++    }
+ #if defined(HAVE_LINUX_CDROM_H)
+     struct cdrom_generic_command cgc;
+     struct request_sense sense;
+@@ -154,6 +170,18 @@ MMCDEV *device_open(const char *path)
+         resolved_path[path_len] = '\0';
+     }
+ 
++    if (drive_cb && (fd = drive_cb->open(resolved_path)) >= 0) {
++        MMCDEV *own = calloc(1, sizeof(MMCDEV));
++        X_FREE(resolved_path);
++        if (!own) {
++            drive_cb->close(fd);
++            return NULL;
++        }
++        own->fd = fd;
++        own->cb = drive_cb;
++        return own;
++    }
++
+     fd = _open_block_device(resolved_path);
+     if (fd < 0) {
+ #if defined(HAVE_MNTENT_H)
+@@ -211,7 +239,9 @@ void device_close(MMCDEV **pp)
+ {
+     if (pp && *pp) {
+ 
+-        if ((*pp)->fd != -1) {
++        if ((*pp)->cb) {
++            (*pp)->cb->close((*pp)->fd);
++        } else if ((*pp)->fd != -1) {
+             close((*pp)->fd);
+         }
+ 
